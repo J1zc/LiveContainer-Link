@@ -1098,7 +1098,7 @@ struct AppIconView: View {
     @State private var appIcon: UIImage?
     @State private var isLoading = true
     @EnvironmentObject var dockManager: MultitaskDockManager
-    @AppStorage("darkModeIcon", store: LCUtils.appGroupUserDefault) var darkModeIcon = false
+    @LCDarkModeIcon var darkModeIcon: Bool = false
     
     private var iconSize: CGFloat {
         return dockManager.adaptiveIconSize
@@ -1123,6 +1123,9 @@ struct AppIconView: View {
         .onAppear {
             loadAppIcon()
         }
+        .onChange(of: darkModeIcon) { _ in
+            loadAppIcon()
+        }
         .onPressGesture(
             onPress: { 
                 isPressed = true
@@ -1138,7 +1141,7 @@ struct AppIconView: View {
     }
     
     private func loadAppIcon() {
-        let cacheKey = "\(app.appName)_\(app.appUUID)"
+        let cacheKey = "\(app.appName)_\(app.appUUID)_\(darkModeIcon ? "dark" : "light")"
         
         if let cachedIcon = IconCacheManager.shared.getIcon(for: cacheKey) {
             self.appIcon = cachedIcon

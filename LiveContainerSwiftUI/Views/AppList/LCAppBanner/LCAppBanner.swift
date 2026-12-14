@@ -22,7 +22,7 @@ struct LCAppBanner: UIViewControllerRepresentable {
     @ObservedObject var model: LCAppModel
 
     @AppStorage("dynamicColors", store: LCUtils.appGroupUserDefault) private var dynamicColors = true
-    @AppStorage("darkModeIcon", store: LCUtils.appGroupUserDefault) private var darkModeIcon = false
+    @LCDarkModeIcon private var darkModeIcon: Bool = false
     private let sharedModel = DataManager.shared.model
 
     init(appModel: LCAppModel, delegate: LCAppBannerDelegate) {

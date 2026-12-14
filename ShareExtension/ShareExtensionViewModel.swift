@@ -1,6 +1,7 @@
 import Combine
 import Foundation
 import LocalAuthentication
+import UIKit
 
 @MainActor
 final class ShareExtensionViewModel: ObservableObject {
@@ -341,13 +342,29 @@ final class ShareExtensionViewModel: ObservableObject {
         preferredIconURL(in: appURL)
     }
 
+    /// Mirrors LCIconAppearanceMode in the main app: "iconAppearanceMode"
+    /// holds light/dark/system, falling back to the legacy "darkModeIcon"
+    /// toggle when unset.
+    private var prefersDarkIcon: Bool {
+        switch sharedDefaults?.string(forKey: "iconAppearanceMode") {
+        case "dark":
+            return true
+        case "light":
+            return false
+        case "system":
+            return UITraitCollection.current.userInterfaceStyle == .dark
+        default:
+            return sharedDefaults?.bool(forKey: "darkModeIcon") == true
+        }
+    }
+
     private func preferredIconURL(in directory: URL) -> URL? {
         let lightIconURL = directory.appendingPathComponent("LCAppIconLight.png")
         let darkIconURL = directory.appendingPathComponent("LCAppIconDark.png")
 
         let preferredIconURL: URL
         let fallbackIconURL: URL
-        if #available(iOS 18.0, *), sharedDefaults?.bool(forKey: "darkModeIcon") == true {
+        if #available(iOS 18.0, *), prefersDarkIcon {
             preferredIconURL = darkIconURL
             fallbackIconURL = lightIconURL
         } else {

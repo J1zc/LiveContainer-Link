@@ -52,7 +52,25 @@ struct LCSettingsView: View {
     @AppStorage("LCDontSignApp", store: LCUtils.appGroupUserDefault) var dontSignApp = false
     @AppStorage("LCStrictHiding", store: LCUtils.appGroupUserDefault) var strictHiding = false
     @AppStorage("dynamicColors", store: LCUtils.appGroupUserDefault) var dynamicColors = true
-    @AppStorage("darkModeIcon", store: LCUtils.appGroupUserDefault) var darkModeIcon = false
+    @AppStorage(LCIconAppearanceMode.storageKey, store: LCUtils.appGroupUserDefault) var iconAppearanceModeRaw: String = ""
+    @AppStorage(LCIconAppearanceMode.legacyStorageKey, store: LCUtils.appGroupUserDefault) var legacyDarkModeIcon = false
+
+    private var iconAppearanceMode: Binding<LCIconAppearanceMode> {
+        Binding(
+            get: {
+                LCIconAppearanceMode.currentMode(
+                    modeRawValue: iconAppearanceModeRaw,
+                    legacyDarkModeIcon: legacyDarkModeIcon
+                )
+            },
+            set: { newMode in
+                iconAppearanceModeRaw = newMode.rawValue
+                // Keep the legacy toggle in sync for readers that only
+                // understand the old boolean (e.g. older share extension).
+                legacyDarkModeIcon = newMode == .dark
+            }
+        )
+    }
     
     @AppStorage("LCSideJITServerAddress", store: LCUtils.appGroupUserDefault) var sideJITServerAddress : String = ""
     @AppStorage("LCDeviceUDID", store: LCUtils.appGroupUserDefault) var deviceUDID: String = ""
@@ -206,9 +224,17 @@ struct LCSettingsView: View {
                         Text("lc.settings.dynamicColors".loc)
                     }
                     if #available(iOS 18.0, *) {
-                        Toggle(isOn: $darkModeIcon) {
-                            Text("lc.settings.darkModeIcon".loc)
+                        Picker(selection: iconAppearanceMode) {
+                            ForEach(LCIconAppearanceMode.allCases) { mode in
+                                Text(mode.displayName).tag(mode)
+                            }
+                        } label: {
+                            Text("lc.settings.iconAppearance".loc)
                         }
+                    }
+                    LCHomeBackgroundSettingsRows { message in
+                        errorInfo = message
+                        errorShow = true
                     }
                     
                 } header: {

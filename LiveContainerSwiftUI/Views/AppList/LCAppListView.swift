@@ -79,7 +79,18 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     @EnvironmentObject private var sharedAppSortManager : LCAppSortManager
     
     @AppStorage("LCMultitaskMode", store: LCUtils.appGroupUserDefault) var multitaskMode: MultitaskMode = .virtualWindow
-    @AppStorage("darkModeIcon", store: LCUtils.appGroupUserDefault) private var darkModeIcon = false
+    @LCDarkModeIcon private var darkModeIcon: Bool = false
+
+    @Environment(\.colorScheme) private var colorScheme
+    @AppStorage(LCHomeBackgroundAppearance.light.storageKey, store: LCUtils.appGroupUserDefault) private var homeBackgroundLightFile: String = ""
+    @AppStorage(LCHomeBackgroundAppearance.dark.storageKey, store: LCUtils.appGroupUserDefault) private var homeBackgroundDarkFile: String = ""
+    @AppStorage(LCHomeBackgroundStore.blurStorageKey, store: LCUtils.appGroupUserDefault) private var homeBackgroundBlur: Double = 0
+    @AppStorage(LCHomeBackgroundStore.dimStorageKey, store: LCUtils.appGroupUserDefault) private var homeBackgroundDim: Double = 0
+
+    // uninstall confirmation (two stages, same as the old banner flow)
+    @State private var uninstallTarget: LCAppModel?
+    @State private var uninstallConfirmPresented = false
+    @State private var uninstallDeleteDataPresented = false
     
     @State private var isViewAppeared = false
     
@@ -116,93 +127,165 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         }
     }
     
+    // MARK: - Home screen grid / background
+
+    private var gridColumns: [GridItem] {
+        if SharedModel.isPhone {
+            return Array(repeating: GridItem(.flexible(), spacing: 16), count: 4)
+        }
+        return [GridItem(.adaptive(minimum: 96, maximum: 128), spacing: 20)]
+    }
+
+    private var gridIconSize: CGFloat {
+        SharedModel.isPhone ? 60 : 76
+    }
+
+    private var homeBackgroundFileName: String {
+        colorScheme == .dark ? homeBackgroundDarkFile : homeBackgroundLightFile
+    }
+
+    private var hasCustomBackground: Bool {
+        guard let url = LCHomeBackgroundStore.fileURL(fileName: homeBackgroundFileName) else {
+            return false
+        }
+        return FileManager.default.fileExists(atPath: url.path)
+    }
+
+    private func gridCell(for app: LCAppModel) -> some View {
+        LCAppGridCell(
+            model: app,
+            delegate: self,
+            darkModeIcon: darkModeIcon,
+            onCustomBackground: hasCustomBackground,
+            iconSize: gridIconSize,
+            onError: { message in
+                errorInfo = message
+                errorShow = true
+            },
+            onUninstallRequest: { app in
+                uninstallTarget = app
+                uninstallConfirmPresented = true
+            }
+        )
+    }
+
+    private var hiddenAppsGrid: some View {
+        LazyVGrid(columns: gridColumns, spacing: 20) {
+            ForEach(filteredHiddenApps, id: \.self) { app in
+                if sharedModel.isHiddenAppUnlocked {
+                    gridCell(for: app)
+                } else {
+                    LCAppSkeletonGridCell(iconSize: gridIconSize)
+                }
+            }
+            .animation(.easeInOut, value: sharedModel.isHiddenAppUnlocked)
+        }
+    }
+
+    private func sectionHeader(_ title: String) -> some View {
+        HStack {
+            Text(title)
+                .font(.system(.title2).bold())
+                .foregroundColor(hasCustomBackground ? .white : .primary)
+                .shadow(color: .black.opacity(hasCustomBackground ? 0.45 : 0), radius: 2, x: 0, y: 1)
+            Spacer()
+        }
+    }
+
     init() {
         _installOptions = State(initialValue: [])
     }
     
     var body: some View {
         NavigationView {
-            ScrollView {
-                NavigationLink(
-                    destination: navigateTo,
-                    isActive: $isNavigationActive,
-                    label: {
-                        EmptyView()
-                })
-                .hidden()
-                
-                LazyVStack {
-                    ForEach(filteredApps, id: \.self) { app in
-                        LCAppBanner(appModel: app, delegate: self)
-                    }
-                    .transition(.scale)
-                }
-                .padding()
-                .animation(searchContext.isTyping ? nil : .easeInOut, value: filteredApps)
+            ZStack {
+                LCHomeBackgroundView(
+                    fileName: homeBackgroundFileName,
+                    blur: homeBackgroundBlur,
+                    dim: homeBackgroundDim
+                )
 
-                VStack {
-                    if LCUtils.appGroupUserDefault.bool(forKey: "LCStrictHiding") {
-                        if sharedModel.isHiddenAppUnlocked {
-                            LazyVStack {
-                                HStack {
-                                    Text("lc.appList.hiddenApps".loc)
-                                        .font(.system(.title2).bold())
-                                    Spacer()
-                                }
-                                
-                                ForEach(filteredHiddenApps, id: \.self) { app in
-                                    LCAppBanner(appModel: app, delegate: self)
-                                }
-                                .transition(.scale)
-                                
-                            }
-                            .padding()
-                            .transition(.opacity)
-                            .animation(searchContext.isTyping ? nil : .easeInOut, value: filteredHiddenApps)
-                            
-                            if sharedModel.hiddenApps.count == 0 {
-                                Text("lc.appList.hideAppTip".loc)
-                                    .foregroundStyle(.gray)
-                            }
+                ScrollView {
+                    NavigationLink(
+                        destination: navigateTo,
+                        isActive: $isNavigationActive,
+                        label: {
+                            EmptyView()
+                    })
+                    .hidden()
+
+                    LazyVGrid(columns: gridColumns, spacing: 20) {
+                        ForEach(filteredApps, id: \.self) { app in
+                            gridCell(for: app)
                         }
-                    } else if sharedModel.hiddenApps.count > 0 {
-                        LazyVStack {
-                            HStack {
-                                Text("lc.appList.hiddenApps".loc)
-                                    .font(.system(.title2).bold())
-                                Spacer()
-                            }
-                            ForEach(filteredHiddenApps, id: \.self) { app in
-                                if sharedModel.isHiddenAppUnlocked {
-                                    LCAppBanner(appModel: app, delegate: self)
-                                } else {
-                                    LCAppSkeletonBanner()
+                        .transition(.scale)
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.top, 12)
+                    .animation(searchContext.isTyping ? nil : .easeInOut, value: filteredApps)
+
+                    VStack {
+                        if LCUtils.appGroupUserDefault.bool(forKey: "LCStrictHiding") {
+                            if sharedModel.isHiddenAppUnlocked {
+                                VStack(spacing: 12) {
+                                    sectionHeader("lc.appList.hiddenApps".loc)
+
+                                    LazyVGrid(columns: gridColumns, spacing: 20) {
+                                        ForEach(filteredHiddenApps, id: \.self) { app in
+                                            gridCell(for: app)
+                                        }
+                                        .transition(.scale)
+                                    }
+                                }
+                                .padding(.horizontal, 20)
+                                .padding(.top, 24)
+                                .transition(.opacity)
+                                .animation(searchContext.isTyping ? nil : .easeInOut, value: filteredHiddenApps)
+
+                                if sharedModel.hiddenApps.count == 0 {
+                                    Text("lc.appList.hideAppTip".loc)
+                                        .foregroundColor(hasCustomBackground ? .white.opacity(0.85) : .gray)
+                                        .shadow(color: .black.opacity(hasCustomBackground ? 0.45 : 0), radius: 2, x: 0, y: 1)
+                                        .padding(.top, 8)
                                 }
                             }
-                            .animation(.easeInOut, value: sharedModel.isHiddenAppUnlocked)
-                            .onTapGesture {
+                        } else if sharedModel.hiddenApps.count > 0 {
+                            VStack(spacing: 12) {
+                                sectionHeader("lc.appList.hiddenApps".loc)
+
+                                hiddenAppsGrid
+                            }
+                            .padding(.horizontal, 20)
+                            .padding(.top, 24)
+                            .animation(searchContext.isTyping ? nil : .easeInOut, value: filteredHiddenApps)
+                            .onTapGestureIf(!sharedModel.isHiddenAppUnlocked) {
                                 Task { await authenticateUser() }
                             }
                         }
-                        .padding()
-                        .animation(searchContext.isTyping ? nil : .easeInOut, value: filteredHiddenApps)
+
+                        let appCount = sharedModel.isHiddenAppUnlocked ? filteredApps.count + filteredHiddenApps.count : filteredApps.count
+                        Text(appCount > 0 || searchContext.debouncedQuery != "" ? "lc.appList.appCounter %lld".localizeWithFormat(appCount) : (sharedModel.multiLCStatus == 2 ? "lc.appList.convertToSharedToShowInLC2".loc : "lc.appList.installTip".loc))
+                            .padding(.horizontal)
+                            .padding(.top, 24)
+                            .padding(.bottom, 12)
+                            .foregroundColor(hasCustomBackground ? .white.opacity(0.85) : .gray)
+                            .shadow(color: .black.opacity(hasCustomBackground ? 0.45 : 0), radius: 2, x: 0, y: 1)
+                            .animation(searchContext.isTyping ? nil : .easeInOut, value: appCount)
+                            .onTapGesture(count: 3) {
+                                Task { await authenticateUser() }
+                            }
+                    }.animation(searchContext.isTyping ? nil : .easeInOut, value: LCUtils.appGroupUserDefault.bool(forKey: "LCStrictHiding"))
+
+                    if sharedModel.multiLCStatus == 2 {
+                        Text("lc.appList.manageInPrimaryTip".loc)
+                            .foregroundColor(hasCustomBackground ? .white.opacity(0.85) : .gray)
+                            .shadow(color: .black.opacity(hasCustomBackground ? 0.45 : 0), radius: 2, x: 0, y: 1)
+                            .padding()
                     }
 
-                    let appCount = sharedModel.isHiddenAppUnlocked ? filteredApps.count + filteredHiddenApps.count : filteredApps.count
-                    Text(appCount > 0 || searchContext.debouncedQuery != "" ? "lc.appList.appCounter %lld".localizeWithFormat(appCount) : (sharedModel.multiLCStatus == 2 ? "lc.appList.convertToSharedToShowInLC2".loc : "lc.appList.installTip".loc))
-                        .padding(.horizontal)
-                        .foregroundStyle(.gray)
-                        .animation(searchContext.isTyping ? nil : .easeInOut, value: appCount)
-                        .onTapGesture(count: 3) {
-                            Task { await authenticateUser() }
-                        }
-                }.animation(searchContext.isTyping ? nil : .easeInOut, value: LCUtils.appGroupUserDefault.bool(forKey: "LCStrictHiding"))
-
-                if sharedModel.multiLCStatus == 2 {
-                    Text("lc.appList.manageInPrimaryTip".loc).foregroundStyle(.gray).padding()
                 }
-
             }
+            .homeNavigationBarMaterial(hasCustomBackground)
             .navigationBarProgressBar(show:$installprogressVisible, progress: $installProgressPercentage)
             .coordinateSpace(name: "scroll")
             .onAppear {
@@ -294,6 +377,30 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             })
         } message: {
             Text(errorInfo)
+        }
+        .alert("lc.appBanner.confirmUninstallTitle".loc, isPresented: $uninstallConfirmPresented) {
+            Button(role: .destructive) {
+                confirmUninstall()
+            } label: {
+                Text("lc.appBanner.uninstall".loc)
+            }
+            Button("lc.common.cancel".loc, role: .cancel) {
+                uninstallTarget = nil
+            }
+        } message: {
+            Text("lc.appBanner.confirmUninstallMsg %@".localizeWithFormat(uninstallTarget?.displayName ?? ""))
+        }
+        .alert("lc.appBanner.deleteDataTitle".loc, isPresented: $uninstallDeleteDataPresented) {
+            Button(role: .destructive) {
+                performUninstall(removeData: true)
+            } label: {
+                Text("lc.common.delete".loc)
+            }
+            Button("lc.common.no".loc, role: .cancel) {
+                performUninstall(removeData: false)
+            }
+        } message: {
+            Text("lc.appBanner.deleteDataMsg %@".localizeWithFormat(uninstallTarget?.displayName ?? ""))
         }
         .betterFileImporter(isPresented: $choosingIPA, types: [.ipa, .tipa], multiple: false, callback: { fileUrls in
             Task { await startInstallApp(fileUrls[0]) }
@@ -957,6 +1064,51 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         }
     }
     
+    private func confirmUninstall() {
+        guard let target = uninstallTarget else {
+            return
+        }
+        if target.appInfo.containers.isEmpty {
+            performUninstall(removeData: false)
+        } else {
+            // Let the first alert finish dismissing before presenting the
+            // second one, otherwise SwiftUI drops the second presentation.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                uninstallDeleteDataPresented = true
+            }
+        }
+    }
+
+    private func performUninstall(removeData: Bool) {
+        guard let target = uninstallTarget else {
+            return
+        }
+        uninstallTarget = nil
+        let appInfo = target.appInfo
+        let containers = appInfo.containers
+        do {
+            guard let bundlePath = appInfo.bundlePath() else {
+                throw CocoaError(.fileNoSuchFile)
+            }
+
+            let fileManager = FileManager.default
+            try fileManager.removeItem(atPath: bundlePath)
+            removeApp(app: target)
+
+            if removeData {
+                for container in containers {
+                    let dataUUID = container.folderName
+                    try fileManager.removeItem(at: LCPath.dataPath.appendingPathComponent(dataUUID))
+                    LCUtils.removeAppKeychain(dataUUID: dataUUID)
+                    sharedModel.appDataFolderNames.removeAll { $0 == dataUUID }
+                }
+            }
+        } catch {
+            errorInfo = error.localizedDescription
+            errorShow = true
+        }
+    }
+
     func changeAppVisibility(app: LCAppModel) {
         DispatchQueue.main.async {
             if app.appInfo.isHidden {
