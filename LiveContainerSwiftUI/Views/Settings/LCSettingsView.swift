@@ -46,7 +46,7 @@ struct LCSettingsView: View {
     @StateObject private var certificateImportFileAlert = AlertHelper<URL>()
     @StateObject private var certificateImportPasswordAlert = InputHelper()
     
-    @AppStorage("LCFrameShortcutIcons") var frameShortIcon = false
+    @AppStorage(LCTabBarSettings.minimizeOnScrollStorageKey) var tabBarMinimizeOnScroll = false
     @AppStorage("LCSwitchAppWithoutAsking") var silentSwitchApp = false
     @AppStorage("LCOpenWebPageWithoutAsking") var silentOpenWebPage = false
     @AppStorage("LCDontSignApp", store: LCUtils.appGroupUserDefault) var dontSignApp = false
@@ -232,24 +232,24 @@ struct LCSettingsView: View {
                             Text("lc.settings.iconAppearance".loc)
                         }
                     }
-                    LCHomeBackgroundSettingsRows { message in
-                        errorInfo = message
-                        errorShow = true
+                    NavigationLink {
+                        LCHomeBackgroundSettingsView { message in
+                            errorInfo = message
+                            errorShow = true
+                        }
+                    } label: {
+                        Text("lc.settings.homeBackground".loc)
                     }
-                    
+                    if #available(iOS 26.0, *) {
+                        Toggle(isOn: $tabBarMinimizeOnScroll) {
+                            Text("lc.settings.tabBarMinimize".loc)
+                        }
+                    }
+
                 } header: {
                     Text("lc.settings.interface".loc)
                 } footer: {
                     Text("lc.settings.dynamicColors.desc".loc)
-                }
-                Section{
-                    Toggle(isOn: $frameShortIcon) {
-                        Text("lc.settings.FrameIcon".loc)
-                    }
-                } header: {
-                    Text("lc.common.miscellaneous".loc)
-                } footer: {
-                    Text("lc.settings.FrameIconDesc".loc)
                 }
                 
                 Section {
@@ -403,6 +403,7 @@ struct LCSettingsView: View {
                     }
                 }
             }
+            .softTopScrollEdge()
             .navigationBarTitle("lc.tabView.settings".loc)
             .alert("lc.common.error".loc, isPresented: $errorShow){
             } message: {

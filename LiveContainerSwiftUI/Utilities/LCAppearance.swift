@@ -98,6 +98,11 @@ enum LCHomeBackgroundStore {
     static let blurStorageKey = "lcHomeBackgroundBlur"
     static let dimStorageKey = "lcHomeBackgroundDim"
 
+    /// Blur is stored as a radius (0...30, as before) and only presented
+    /// as a percentage in settings, so previously saved values keep
+    /// rendering exactly the same.
+    static let maxBlurRadius: Double = 30
+
     static var directory: URL {
         LCPath.lcGroupDocPath.appendingPathComponent("HomeBackground", isDirectory: true)
     }
@@ -193,19 +198,55 @@ extension View {
         }
     }
 
-    /// Keeps the navigation bar on system material while a custom home
-    /// background is showing underneath it (iOS 16+; earlier versions keep
-    /// the default bar appearance).
+    /// While a custom home background is showing, force the navigation
+    /// bar content (large title included) to the dark color scheme so it
+    /// renders white over the wallpaper, matching the white icon names.
+    /// Without this the title keeps the system label color and can vanish
+    /// into the wallpaper. On iOS 26 the bar background stays hidden so
+    /// the soft scroll edge effect shows; earlier versions keep a visible
+    /// material bar for legibility.
     @ViewBuilder
     func homeNavigationBarMaterial(_ enabled: Bool) -> some View {
-        if #available(iOS 16.0, *), enabled {
+        if #available(iOS 26.0, *), enabled {
             self
+                .toolbarColorScheme(.dark, for: .navigationBar)
+                .toolbarBackground(.hidden, for: .navigationBar)
+        } else if #available(iOS 16.0, *), enabled {
+            self
+                .toolbarColorScheme(.dark, for: .navigationBar)
                 .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
                 .toolbarBackground(.visible, for: .navigationBar)
         } else {
             self
         }
     }
+
+    /// Soft scroll edge effect under the top bar instead of the default
+    /// hard edge (iOS 26+; earlier versions keep the default bar).
+    @ViewBuilder
+    func softTopScrollEdge() -> some View {
+        if #available(iOS 26.0, *) {
+            self.scrollEdgeEffectStyle(.soft, for: .top)
+        } else {
+            self
+        }
+    }
+
+    /// Native tab bar minimizing while scrolling down (iOS 26+). The
+    /// setting defaults to off, which pins the behavior to .never so the
+    /// tab bar stays put exactly like before.
+    @ViewBuilder
+    func tabBarMinimizeOnScroll(_ enabled: Bool) -> some View {
+        if #available(iOS 26.0, *) {
+            self.tabBarMinimizeBehavior(enabled ? .onScrollDown : .never)
+        } else {
+            self
+        }
+    }
+}
+
+enum LCTabBarSettings {
+    static let minimizeOnScrollStorageKey = "lcTabBarMinimizeOnScroll"
 }
 
 /// Full-screen home background: aspect-fill, center cropped, with the
@@ -228,6 +269,17 @@ struct LCHomeBackgroundView: View {
                     .scaleEffect(blur > 0 ? 1.1 : 1.0)
                     .blur(radius: blur)
                     .overlay(Color.black.opacity(dim))
+                    .overlay(alignment: .top) {
+                        // Home-screen style top scrim so the white large
+                        // title and status bar stay readable on bright
+                        // wallpapers.
+                        LinearGradient(
+                            colors: [Color.black.opacity(0.35), Color.clear],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                        .frame(height: 180)
+                    }
                     .clipped()
             } else {
                 Color(UIColor.systemBackground)

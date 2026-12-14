@@ -483,7 +483,27 @@ private extension Color {
     }
 }
 
+private enum LCSourcesDisplayMode: String, CaseIterable {
+    case grouped
+    case allApps
+
+    var displayName: String {
+        switch self {
+        case .grouped: return "lc.sources.displayMode.grouped".loc
+        case .allApps: return "lc.sources.displayMode.allApps".loc
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .grouped: return "books.vertical"
+        case .allApps: return "list.bullet"
+        }
+    }
+}
+
 struct LCSourcesView: View {
+    @AppStorage("lcSourcesDisplayMode") private var displayMode: LCSourcesDisplayMode = .grouped
     @StateObject private var viewModel = AltStoreSourcesViewModel()
     @State private var errorMessage: String?
     @State private var sourcePendingRemoval: AltStoreSourcesViewModel.SourceItem?
@@ -511,38 +531,59 @@ struct LCSourcesView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
                 } else {
                     ScrollView {
-                        LazyVStack(spacing: 16) {
-                            ForEach(viewModel.sources, id: \.id) { item in
-                                let apps = filteredApps(for: item)
-                                AltStoreSourceSectionView(
-                                    item: item,
-                                    filteredApps: apps,
-                                    isFiltering: isFiltering,
-                                    isExpanded: expandedSources.contains(item.id),
-                                    onRefresh: { Task { await viewModel.refreshSource(item) } },
-                                    onInstall: install(app:),
-                                    onRemove: { sourcePendingRemoval = item },
-                                    toggleExpanded: { toggleExpansion(for: item.id) }
-                                )
-                                .padding(.horizontal)
-                                .animation(.easeInOut, value: apps.count)
-                            }
-                            
-                            if totalFilteredAppCount == 0 {
-                                VStack(spacing: 8) {
-                                    Text("lc.sources.section.noApps".loc)
-                                        .foregroundStyle(.gray)
-                                        .multilineTextAlignment(.center)
+                        if displayMode == .allApps {
+                            LazyVStack(spacing: 12) {
+                                ForEach(flatFilteredApps) { entry in
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(entry.sourceName)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .padding(.leading, 4)
+                                        LCSourceAppBanner(app: entry.app, source: entry.source, installAction: install(app:))
+                                    }
+                                    .padding(.horizontal)
                                 }
-                                .frame(maxWidth: .infinity)
-                                .frame(minHeight: 160, alignment: .center)
-                                .padding(.horizontal)
+
+                                if flatFilteredApps.isEmpty {
+                                    noAppsView
+                                }
                             }
+                            .padding(.vertical)
+                        } else {
+                            LazyVStack(spacing: 16) {
+                                ForEach(viewModel.sources, id: \.id) { item in
+                                    let apps = filteredApps(for: item)
+                                    AltStoreSourceSectionView(
+                                        item: item,
+                                        filteredApps: apps,
+                                        isFiltering: isFiltering,
+                                        isExpanded: expandedSources.contains(item.id),
+                                        onRefresh: { Task { await viewModel.refreshSource(item) } },
+                                        onInstall: install(app:),
+                                        onRemove: { sourcePendingRemoval = item },
+                                        toggleExpanded: { toggleExpansion(for: item.id) }
+                                    )
+                                    .padding(.horizontal)
+                                    .animation(.easeInOut, value: apps.count)
+                                }
+
+                                if totalFilteredAppCount == 0 {
+                                    noAppsView
+                                }
+                            }
+                            .padding(.vertical)
                         }
-                        .padding(.vertical)
                     }
+                    .softTopScrollEdge()
                 }
             }
+            // Automatic drawer placement inside the navigation view so the
+            // search bar hides again when scrolling up (the previous
+            // .always placement pinned it open).
+            .searchable(
+                text: $searchContext.query,
+                placement: .navigationBarDrawer(displayMode: .automatic)
+            )
             .navigationTitle("lc.tabView.sources".loc)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -552,6 +593,18 @@ struct LCSourcesView: View {
                         Button("lc.sources.refreshAll".loc, systemImage: "arrow.clockwise") {
                             Task { await viewModel.refreshAllSources() }
                         }
+                    }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        Picker("lc.sources.displayMode".loc, selection: $displayMode) {
+                            ForEach(LCSourcesDisplayMode.allCases, id: \.self) { mode in
+                                Label(mode.displayName, systemImage: mode.systemImage)
+                                    .tag(mode)
+                            }
+                        }
+                    } label: {
+                        Label("lc.sources.displayMode".loc, systemImage: displayMode.systemImage)
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
@@ -610,8 +663,6 @@ struct LCSourcesView: View {
                 )
             }
         }
-        .searchable(text: $searchContext.query, placement: .navigationBarDrawer(displayMode: .always))
-
         .onAppear {
             if sharedModel.selectedTab == .sources {
                 viewModel.loadSourcesIfNeeded()
@@ -640,6 +691,60 @@ struct LCSourcesView: View {
         }
     }
     
+    private struct FlatSourceApp: Identifiable {
+        let app: AltStoreSourceApp
+        let source: AltStoreSource
+
+        var id: UUID { app.id }
+        var sourceName: String { source.name }
+
+        /// Newest release date across the app's versions, if any.
+        var latestReleaseDate: Date? {
+            let dates = app.versions.compactMap { $0.releaseDate }
+            if let latest = app.latestVersion?.releaseDate {
+                return max(latest, dates.max() ?? latest)
+            }
+            return dates.max()
+        }
+    }
+
+    /// Every app from every source in one list, newest release first;
+    /// apps without a release date go last. Search filtering applies the
+    /// same way as in grouped mode.
+    private var flatFilteredApps: [FlatSourceApp] {
+        var entries: [FlatSourceApp] = []
+        for item in viewModel.sources {
+            guard let source = item.source else { continue }
+            for app in filteredApps(for: item) {
+                entries.append(FlatSourceApp(app: app, source: source))
+            }
+        }
+        return entries.sorted { lhs, rhs in
+            switch (lhs.latestReleaseDate, rhs.latestReleaseDate) {
+            case let (left?, right?):
+                if left != right { return left > right }
+            case (_?, nil):
+                return true
+            case (nil, _?):
+                return false
+            case (nil, nil):
+                break
+            }
+            return lhs.app.name.localizedStandardCompare(rhs.app.name) == .orderedAscending
+        }
+    }
+
+    private var noAppsView: some View {
+        VStack(spacing: 8) {
+            Text("lc.sources.section.noApps".loc)
+                .foregroundStyle(.gray)
+                .multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity)
+        .frame(minHeight: 160, alignment: .center)
+        .padding(.horizontal)
+    }
+
     private var isFiltering: Bool {
         !searchContext.debouncedQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }

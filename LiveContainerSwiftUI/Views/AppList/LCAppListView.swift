@@ -30,6 +30,16 @@ class SearchContext: ObservableObject {
     }
 }
 
+/// Cell frames in the app grid coordinate space, used to work out which
+/// slot a dragged icon is hovering over while rearranging.
+private struct LCAppGridCellFramePreferenceKey: PreferenceKey {
+    static var defaultValue: [String: CGRect] = [:]
+
+    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
+        value.merge(nextValue()) { _, new in new }
+    }
+}
+
 struct AppReplaceOption : Hashable {
     var isReplace: Bool
     var nameOfFolderToInstall: String
@@ -74,6 +84,16 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     @State private var helpPresent = false
     
     @State private var customSortViewPresent = false
+
+    // Rearrange (edit home screen) mode: entered from an icon's long-press
+    // menu, icons wiggle and can be dragged between grid slots. The result
+    // is written to the existing custom sort order and sorting switches to
+    // custom, same data the custom sort sheet edits.
+    @State private var isRearranging = false
+    @State private var rearrangeOrder: [LCAppModel] = []
+    @State private var draggingAppKey: String?
+    @State private var dragLocation: CGPoint?
+    @State private var gridCellFrames: [String: CGRect] = [:]
     
     @EnvironmentObject private var sharedModel : SharedModel
     @EnvironmentObject private var sharedAppSortManager : LCAppSortManager
@@ -151,6 +171,10 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         return FileManager.default.fileExists(atPath: url.path)
     }
 
+    private func gridCellKey(for app: LCAppModel) -> String {
+        app.appInfo.relativeBundlePath ?? app.displayName
+    }
+
     private func gridCell(for app: LCAppModel) -> some View {
         LCAppGridCell(
             model: app,
@@ -165,8 +189,123 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             onUninstallRequest: { app in
                 uninstallTarget = app
                 uninstallConfirmPresented = true
+            },
+            onRearrangeRequest: {
+                beginRearranging()
             }
         )
+    }
+
+    private func rearrangeGridCell(for app: LCAppModel, index: Int) -> some View {
+        let key = gridCellKey(for: app)
+        let isDragging = draggingAppKey == key
+        var offset = CGSize.zero
+        if isDragging, let dragLocation, let frame = gridCellFrames[key] {
+            offset = CGSize(
+                width: dragLocation.x - frame.midX,
+                height: dragLocation.y - frame.midY
+            )
+        }
+        return LCAppGridCell(
+            model: app,
+            delegate: self,
+            darkModeIcon: darkModeIcon,
+            onCustomBackground: hasCustomBackground,
+            iconSize: gridIconSize,
+            onError: { message in
+                errorInfo = message
+                errorShow = true
+            },
+            onUninstallRequest: { app in
+                uninstallTarget = app
+                uninstallConfirmPresented = true
+            },
+            isEditing: true,
+            isDragging: isDragging,
+            dragOffset: offset,
+            wigglePhase: index % 2 == 0,
+            onDragChanged: { location in
+                updateDrag(app: app, location: location)
+            },
+            onDragEnded: {
+                endDrag()
+            }
+        )
+        .background(
+            GeometryReader { proxy in
+                Color.clear.preference(
+                    key: LCAppGridCellFramePreferenceKey.self,
+                    value: [key: proxy.frame(in: .named(LCAppGridCoordinateSpace.name))]
+                )
+            }
+        )
+    }
+
+    private func beginRearranging() {
+        rearrangeOrder = filteredApps
+        draggingAppKey = nil
+        dragLocation = nil
+        withAnimation(.easeInOut(duration: 0.2)) {
+            isRearranging = true
+        }
+    }
+
+    private func endRearranging() {
+        saveRearrangeOrder()
+        draggingAppKey = nil
+        dragLocation = nil
+        withAnimation(.easeInOut(duration: 0.2)) {
+            isRearranging = false
+        }
+    }
+
+    private func updateDrag(app: LCAppModel, location: CGPoint) {
+        let key = gridCellKey(for: app)
+        draggingAppKey = key
+        dragLocation = location
+
+        guard let fromIndex = rearrangeOrder.firstIndex(where: { gridCellKey(for: $0) == key }) else {
+            return
+        }
+        // Nearest slot center wins; other icons slide out of the way.
+        var targetIndex = fromIndex
+        var nearestDistance = CGFloat.greatestFiniteMagnitude
+        for (index, candidate) in rearrangeOrder.enumerated() {
+            guard let frame = gridCellFrames[gridCellKey(for: candidate)] else {
+                continue
+            }
+            let dx = location.x - frame.midX
+            let dy = location.y - frame.midY
+            let distance = dx * dx + dy * dy
+            if distance < nearestDistance {
+                nearestDistance = distance
+                targetIndex = index
+            }
+        }
+        if targetIndex != fromIndex {
+            withAnimation(.easeInOut(duration: 0.2)) {
+                let moved = rearrangeOrder.remove(at: fromIndex)
+                rearrangeOrder.insert(moved, at: targetIndex)
+            }
+        }
+    }
+
+    private func endDrag() {
+        draggingAppKey = nil
+        dragLocation = nil
+        saveRearrangeOrder()
+    }
+
+    private func saveRearrangeOrder() {
+        let manager = sharedAppSortManager
+        let draggedIds = rearrangeOrder.compactMap { manager.getUniqueIdentifier(for: $0) }
+        // Keep ids that were not on screen (hidden apps, search-filtered
+        // apps) in their previous relative order after the dragged ones.
+        let remainingIds = manager.customSortOrder.filter { !draggedIds.contains($0) }
+        manager.customSortOrder = draggedIds + remainingIds
+        if manager.appSortType != .custom {
+            manager.appSortType = .custom
+        }
     }
 
     private var hiddenAppsGrid: some View {
@@ -214,15 +353,32 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     })
                     .hidden()
 
-                    LazyVGrid(columns: gridColumns, spacing: 20) {
-                        ForEach(filteredApps, id: \.self) { app in
-                            gridCell(for: app)
+                    if isRearranging {
+                        LazyVGrid(columns: gridColumns, spacing: 20) {
+                            ForEach(rearrangeOrder, id: \.self) { app in
+                                rearrangeGridCell(
+                                    for: app,
+                                    index: rearrangeOrder.firstIndex(where: { $0 === app }) ?? 0
+                                )
+                            }
                         }
-                        .transition(.scale)
+                        .padding(.horizontal, 20)
+                        .padding(.top, 12)
+                        .coordinateSpace(name: LCAppGridCoordinateSpace.name)
+                        .onPreferenceChange(LCAppGridCellFramePreferenceKey.self) { frames in
+                            gridCellFrames = frames
+                        }
+                    } else {
+                        LazyVGrid(columns: gridColumns, spacing: 20) {
+                            ForEach(filteredApps, id: \.self) { app in
+                                gridCell(for: app)
+                            }
+                            .transition(.scale)
+                        }
+                        .padding(.horizontal, 20)
+                        .padding(.top, 12)
+                        .animation(searchContext.isTyping ? nil : .easeInOut, value: filteredApps)
                     }
-                    .padding(.horizontal, 20)
-                    .padding(.top, 12)
-                    .animation(searchContext.isTyping ? nil : .easeInOut, value: filteredApps)
 
                     VStack {
                         if LCUtils.appGroupUserDefault.bool(forKey: "LCStrictHiding") {
@@ -284,7 +440,16 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     }
 
                 }
+                .softTopScrollEdge()
             }
+            // Searchable must live on the content inside the navigation
+            // view (not on the NavigationView itself) with the automatic
+            // drawer placement, otherwise the search bar never hides
+            // again when scrolling up.
+            .searchable(
+                text: $searchContext.query,
+                placement: .navigationBarDrawer(displayMode: .automatic)
+            )
             .homeNavigationBarMaterial(hasCustomBackground)
             .navigationBarProgressBar(show:$installprogressVisible, progress: $installProgressPercentage)
             .coordinateSpace(name: "scroll")
@@ -341,6 +506,12 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 }
                 
                 ToolbarItem(placement: .topBarTrailing) {
+                    if isRearranging {
+                        Button("lc.common.done".loc) {
+                            endRearranging()
+                        }
+                        .font(.body.bold())
+                    } else {
                     Menu {
                         Picker("Sort by", selection: $sharedAppSortManager.appSortType) {
                             ForEach(AppSortType.allCases, id: \.self) { sortType in
@@ -364,6 +535,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                         }
                     } label: {
                         Label("Sort by", systemImage: "line.3.horizontal.decrease.circle")
+                    }
                     }
                 }
             }
@@ -538,8 +710,6 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 Task { await installFromUrl(urlStr: installUrl.absoluteString) }
             }
         }
-        .searchable(text: $searchContext.query)
-
     }
     
     var JITEnablingModal : some View {

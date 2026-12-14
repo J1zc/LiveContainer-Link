@@ -28,6 +28,10 @@ private struct LCIconExportDocument: FileDocument {
     }
 }
 
+enum LCAppGridCoordinateSpace {
+    static let name = "lcAppGrid"
+}
+
 struct LCAppGridCell: View {
     @ObservedObject var model: LCAppModel
     let delegate: LCAppBannerDelegate
@@ -36,14 +40,51 @@ struct LCAppGridCell: View {
     let iconSize: CGFloat
     let onError: (String) -> Void
     let onUninstallRequest: (LCAppModel) -> Void
+    var onRearrangeRequest: (() -> Void)? = nil
+    // Edit (rearrange) mode state, driven by the app list.
+    var isEditing: Bool = false
+    var isDragging: Bool = false
+    var dragOffset: CGSize = .zero
+    var wigglePhase: Bool = false
+    var onDragChanged: ((CGPoint) -> Void)? = nil
+    var onDragEnded: (() -> Void)? = nil
 
     @State private var exportDocument = LCIconExportDocument(data: Data())
     @State private var exportFileName = "Icon"
     @State private var exportPresented = false
+    @State private var wiggling = false
+
+    private var icon: UIImage {
+        model.appInfo.iconIsDarkIcon(darkModeIcon) ?? UIImage()
+    }
 
     var body: some View {
-        VStack(spacing: 6) {
-            IconImageView(icon: model.appInfo.iconIsDarkIcon(darkModeIcon) ?? UIImage())
+        cellContent
+            .offset(isDragging ? dragOffset : .zero)
+            .scaleEffect(isDragging ? 1.12 : 1.0)
+            .shadow(
+                color: .black.opacity(isDragging ? 0.35 : 0),
+                radius: isDragging ? 10 : 0,
+                x: 0,
+                y: isDragging ? 6 : 0
+            )
+            .zIndex(isDragging ? 1 : 0)
+            .fileExporter(
+                isPresented: $exportPresented,
+                document: exportDocument,
+                contentType: .png,
+                defaultFilename: exportFileName
+            ) { result in
+                if case .failure(let error) = result {
+                    onError(error.localizedDescription)
+                }
+            }
+    }
+
+    @ViewBuilder
+    private var cellContent: some View {
+        let content = VStack(spacing: 6) {
+            IconImageView(icon: icon)
                 .frame(width: iconSize, height: iconSize)
                 .shadow(color: .black.opacity(onCustomBackground ? 0.25 : 0.12), radius: 3, x: 0, y: 2)
             Text(model.displayName)
@@ -57,21 +98,56 @@ struct LCAppGridCell: View {
         }
         .frame(maxWidth: .infinity)
         .contentShape(Rectangle())
-        .onTapGesture {
-            launch()
+        .rotationEffect(.degrees(isEditing && !isDragging ? (wiggling ? 1.3 : -1.3) : 0))
+        .animation(
+            isEditing && !isDragging
+                ? .easeInOut(duration: 0.13).repeatForever(autoreverses: true)
+                : .default,
+            value: wiggling
+        )
+        .onAppear {
+            // Flip after appearing so the repeatForever animation has a
+            // value change to attach to for every cell.
+            wiggling = !wigglePhase
         }
-        .contextMenu {
-            contextMenuContent
+        .onChange(of: isEditing) { editing in
+            // Restart the wiggle each time edit mode begins so the
+            // repeatForever animation actually attaches.
+            wiggling = editing ? !wigglePhase : wigglePhase
         }
-        .fileExporter(
-            isPresented: $exportPresented,
-            document: exportDocument,
-            contentType: .png,
-            defaultFilename: exportFileName
-        ) { result in
-            if case .failure(let error) = result {
-                onError(error.localizedDescription)
-            }
+
+        if isEditing {
+            content.highPriorityGesture(
+                DragGesture(minimumDistance: 0, coordinateSpace: .named(LCAppGridCoordinateSpace.name))
+                    .onChanged { value in
+                        onDragChanged?(value.location)
+                    }
+                    .onEnded { _ in
+                        onDragEnded?()
+                    }
+            )
+        } else if #available(iOS 16.0, *) {
+            content
+                .onTapGesture {
+                    launch()
+                }
+                .contextMenu {
+                    contextMenuContent
+                } preview: {
+                    // Only the icon itself grows on long press: no name,
+                    // no translucent card behind it.
+                    IconImageView(icon: icon)
+                        .frame(width: iconSize * 1.8, height: iconSize * 1.8)
+                        .background(Color.clear)
+                }
+        } else {
+            content
+                .onTapGesture {
+                    launch()
+                }
+                .contextMenu {
+                    contextMenuContent
+                }
         }
     }
 
@@ -140,6 +216,14 @@ struct LCAppGridCell: View {
                 openSettings()
             } label: {
                 Label("lc.tabView.settings".loc, systemImage: "gear")
+            }
+
+            if let onRearrangeRequest {
+                Button {
+                    onRearrangeRequest()
+                } label: {
+                    Label("lc.appList.rearrange".loc, systemImage: "arrow.up.and.down.and.arrow.left.and.right")
+                }
             }
 
             if !model.uiIsShared {

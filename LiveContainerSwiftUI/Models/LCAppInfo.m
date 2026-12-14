@@ -227,21 +227,7 @@
 }
 
 - (UIImage *)generateLiveContainerWrappedIconWithStyle:(GeneratedIconStyle)style {
-    UIImage* icon = [UIImage generateIconForBundleURL:[NSURL fileURLWithPath:_bundlePath] style:style hasBorder:NO];
-    if (![NSUserDefaults.standardUserDefaults boolForKey:@"LCFrameShortcutIcons"]) {
-        return icon;
-    }
-
-    UIImage *lcIcon = [UIImage imageNamed:@"AppIcon60x60@2x"];
-    CGFloat iconXY = (lcIcon.size.width - 40) / 2;
-    UIGraphicsBeginImageContextWithOptions(lcIcon.size, NO, 0.0);
-    [lcIcon drawInRect:CGRectMake(0, 0, lcIcon.size.width, lcIcon.size.height)];
-    CGRect rect = CGRectMake(iconXY, iconXY, 40, 40);
-    [[UIBezierPath bezierPathWithRoundedRect:rect cornerRadius:7] addClip];
-    [icon drawInRect:rect];
-    UIImage *newIcon = UIGraphicsGetImageFromCurrentImageContext();
-    UIGraphicsEndImageContext();
-    return newIcon;
+    return [UIImage generateIconForBundleURL:[NSURL fileURLWithPath:_bundlePath] style:style hasBorder:NO];
 }
 
 - (NSDictionary *)generateWebClipConfigWithContainerId:(NSString*)containerId iconStyle:(GeneratedIconStyle)style{
