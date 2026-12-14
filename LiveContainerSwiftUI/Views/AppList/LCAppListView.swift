@@ -50,6 +50,110 @@ private struct LCAppGridSlot: Identifiable {
     let id: String
 }
 
+/// Placeholder home-screen icon for the app currently downloading /
+/// installing: dimmed icon (the source's remote icon, or the default
+/// icon for URL/file installs) with a progress ring, name and status
+/// below, sized exactly like LCAppGridCell (icon + 6 + 30 name area).
+/// Long-press offers cancel while downloading; once installing there
+/// is no menu at all, since the install phase cannot be cancelled.
+private struct LCPendingInstallCell: View {
+    let pending: PendingInstall
+    let iconSize: CGFloat
+    let onCustomBackground: Bool
+    /// Download fraction; negative means the total size is unknown.
+    let downloadProgress: Float
+    let installProgress: Float
+    let onCancel: () -> Void
+
+    /// Determinate fraction for the ring, or nil for a spinner
+    /// (unknown download size, or waiting on a user choice).
+    private var ringProgress: Float? {
+        switch pending.phase {
+        case .downloading:
+            return downloadProgress >= 0 ? min(downloadProgress, 1) : nil
+        case .installing:
+            return min(max(installProgress, 0), 1)
+        case .awaitingChoice:
+            return nil
+        }
+    }
+
+    private var statusText: String {
+        switch pending.phase {
+        case .downloading:
+            if let ringProgress {
+                return "\(Int(ringProgress * 100))%"
+            }
+            return "lc.download.downloading".loc
+        case .installing:
+            if installProgress > 0 {
+                return "\(Int(min(installProgress, 1) * 100))%"
+            }
+            return "lc.appList.installing".loc
+        case .awaitingChoice:
+            return "lc.appList.installWaitingChoice".loc
+        }
+    }
+
+    var body: some View {
+        if pending.phase == .downloading {
+            content.contextMenu {
+                Button(role: .destructive) {
+                    onCancel()
+                } label: {
+                    Label("lc.common.cancel".loc, systemImage: "xmark.circle")
+                }
+            }
+        } else {
+            content
+        }
+    }
+
+    private var content: some View {
+        VStack(spacing: 6) {
+            ZStack {
+                SourceIconView(url: pending.iconURL)
+                    .frame(width: iconSize, height: iconSize)
+                    .clipShape(RoundedRectangle(cornerRadius: iconSize * 0.2667, style: .continuous))
+                RoundedRectangle(cornerRadius: iconSize * 0.2667, style: .continuous)
+                    .fill(Color.black.opacity(0.38))
+                    .frame(width: iconSize, height: iconSize)
+                if let ringProgress {
+                    Circle()
+                        .stroke(Color.white.opacity(0.35), lineWidth: 3)
+                        .frame(width: iconSize * 0.52, height: iconSize * 0.52)
+                    Circle()
+                        .trim(from: 0, to: CGFloat(ringProgress))
+                        .stroke(Color.white, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                        .frame(width: iconSize * 0.52, height: iconSize * 0.52)
+                        .rotationEffect(.degrees(-90))
+                        .animation(.linear(duration: 0.2), value: ringProgress)
+                } else {
+                    ProgressView()
+                        .progressViewStyle(.circular)
+                        .tint(.white)
+                }
+            }
+            .shadow(color: .black.opacity(onCustomBackground ? 0.25 : 0.12), radius: 3, x: 0, y: 2)
+            VStack(spacing: 0) {
+                Text(pending.name)
+                    .font(.system(size: 12))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Text(statusText)
+                    .font(.system(size: 11))
+                    .lineLimit(1)
+            }
+            .foregroundColor(onCustomBackground ? .white : .primary)
+            .shadow(color: .black.opacity(onCustomBackground ? 0.45 : 0), radius: 2, x: 0, y: 1)
+            .multilineTextAlignment(.center)
+            .frame(height: 30, alignment: .top)
+        }
+        .frame(maxWidth: .infinity)
+        .contentShape(Rectangle())
+    }
+}
+
 struct AppReplaceOption : Hashable {
     var isReplace: Bool
     var nameOfFolderToInstall: String
@@ -63,8 +167,9 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     @State var errorShow = false
     @State var errorInfo = ""
     
-    // ipa installing stuff
-    @State var installprogressVisible = false
+    // ipa installing stuff. Busyness and the placeholder icon live
+    // in sharedModel.pendingInstall (shared with the sources tab);
+    // only the install-phase fraction is local to this view.
     @State var installProgressPercentage : Float = 0.0
     @State var installObserver : NSKeyValueObservation?
     
@@ -115,6 +220,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     @EnvironmentObject private var sharedAppSortManager : LCAppSortManager
     
     @AppStorage("LCMultitaskMode", store: LCUtils.appGroupUserDefault) var multitaskMode: MultitaskMode = .virtualWindow
+    @AppStorage("dynamicColors", store: LCUtils.appGroupUserDefault) private var dynamicColors = true
     @LCDarkModeIcon private var darkModeIcon: Bool = false
 
     @Environment(\.colorScheme) private var colorScheme
@@ -130,11 +236,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     
     @State private var isViewAppeared = false
     
-    // StateObject, not ObservedObject: the tab view recreates this view
-    // whenever shared state publishes, and an inline ObservedObject would
-    // be replaced by a fresh context (new query, desynced search
-    // presentation) on every recreation.
-    @StateObject var searchContext = SearchContext()
+    @ObservedObject var searchContext: SearchContext = SearchContext()
     var sortedApps: [LCAppModel] {
         return sharedAppSortManager.sortedApps
     }
@@ -257,6 +359,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             model: app,
             delegate: self,
             darkModeIcon: darkModeIcon,
+            dynamicColors: dynamicColors,
             onCustomBackground: hasCustomBackground,
             iconSize: gridIconSize,
             onError: { message in
@@ -268,6 +371,76 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 uninstallConfirmPresented = true
             }
         )
+    }
+
+    // MARK: - Pending install placeholder
+
+    /// The pending install to show in the grid: hidden while
+    /// searching unless its name (or bundle id) matches the query,
+    /// mirroring filteredApps.
+    private var visiblePendingInstall: PendingInstall? {
+        guard let pending = sharedModel.pendingInstall else {
+            return nil
+        }
+        let query = searchContext.debouncedQuery
+        if query.isEmpty
+            || pending.name.localizedCaseInsensitiveContains(query)
+            || (pending.bundleId?.localizedCaseInsensitiveContains(query) ?? false) {
+            return pending
+        }
+        return nil
+    }
+
+    private func pendingInstallCell(_ pending: PendingInstall) -> some View {
+        LCPendingInstallCell(
+            pending: pending,
+            iconSize: gridIconSize,
+            onCustomBackground: hasCustomBackground,
+            downloadProgress: downloadHelper.downloadProgress,
+            installProgress: installProgressPercentage,
+            onCancel: {
+                downloadHelper.cancel()
+            }
+        )
+        .id("pending-install")
+    }
+
+    /// Clear the placeholder only if it is still the install that
+    /// asked: a finishing install must never clear a newer one's
+    /// placeholder.
+    private func clearPendingInstall(id: UUID) {
+        if sharedModel.pendingInstall?.id == id {
+            sharedModel.pendingInstall = nil
+        }
+    }
+
+    private func setPendingPhase(_ phase: PendingInstall.Phase, id: UUID) {
+        if sharedModel.pendingInstall?.id == id {
+            sharedModel.pendingInstall?.phase = phase
+        }
+    }
+
+    private func showInstallBusy() {
+        errorInfo = "lc.appList.installBusy".loc
+        errorShow = true
+    }
+
+    /// Pick up a download request the sources tab left in
+    /// pendingInstall. Called on appear and whenever a new pending
+    /// install appears, so it works whether this view was already
+    /// mounted (tab visited before) or mounts only when the user
+    /// lands on the apps tab. Clearing downloadURL first marks the
+    /// request consumed, so the two call sites cannot double-run it.
+    private func consumePendingInstall() {
+        guard let pending = sharedModel.pendingInstall,
+              let downloadURL = pending.downloadURL else {
+            return
+        }
+        sharedModel.pendingInstall?.downloadURL = nil
+        if isRearranging {
+            endRearranging()
+        }
+        Task { await installFromUrl(urlStr: downloadURL.absoluteString, metadata: pending) }
     }
 
     @ViewBuilder
@@ -343,12 +516,14 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 height: dragLocation.y - frame.midY
             )
         }
+        let isDragTarget = dragTargetSlotIndex == slot.index && draggingSlotIndex != slot.index
         return Group {
             if let app = slot.app {
                 LCAppGridCell(
                     model: app,
                     delegate: self,
                     darkModeIcon: darkModeIcon,
+                    dynamicColors: dynamicColors,
                     onCustomBackground: hasCustomBackground,
                     iconSize: gridIconSize,
                     onError: { message in
@@ -374,13 +549,16 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 emptySlotCell(editing: true)
             }
         }
-        .background(
-            RoundedRectangle(cornerRadius: 12)
-                .inset(by: -4)
-                .fill(Color.accentColor.opacity(
-                    dragTargetSlotIndex == slot.index && draggingSlotIndex != slot.index ? 0.18 : 0
-                ))
-        )
+        // Drag-target wash covers only the icon square (top-centered),
+        // not the whole cell incl. the name; fades in/out as the
+        // target slot changes.
+        .overlay(alignment: .top) {
+            RoundedRectangle(cornerRadius: gridIconSize * 0.2667, style: .continuous)
+                .fill(Color.accentColor.opacity(isDragTarget ? 0.18 : 0))
+                .frame(width: gridIconSize, height: gridIconSize)
+                .allowsHitTesting(false)
+                .animation(.easeInOut(duration: 0.15), value: isDragTarget)
+        }
         .background(
             GeometryReader { proxy in
                 Color.clear.preference(
@@ -406,7 +584,12 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     private func beginRearranging() {
         // Searching shows the compact filtered grid and never enters
         // edit mode; the hidden section does not take part either.
+        // No rearranging while an install placeholder is up: the
+        // placeholder is not a rearrangeable slot, and dropping an
+        // icon where the new app will land would fight the layout
+        // the install is about to join.
         guard !isRearranging,
+              sharedModel.pendingInstall == nil,
               searchContext.query.isEmpty,
               searchContext.debouncedQuery.isEmpty,
               !filteredApps.isEmpty else {
@@ -562,13 +745,16 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     
     var body: some View {
         NavigationView {
-            // The ScrollView is the navigation view's root content (the
-            // wallpaper hangs off it as a background below), not a child
-            // of a ZStack: with a container in between, the navigation
-            // bar cannot reliably track this scroll view, so the large
-            // title and the search drawer stop following the scroll
-            // offset (search surfacing on swipe-up, cancel not
-            // collapsing it).
+            ZStack {
+                LCHomeBackgroundView(
+                    fileName: homeBackgroundFileName,
+                    blur: homeBackgroundBlur,
+                    dim: homeBackgroundDim
+                )
+
+            // ScrollViewReader only exists so a new install
+            // placeholder can be scrolled into view.
+            ScrollViewReader { scrollProxy in
                 ScrollView {
                     NavigationLink(
                         destination: navigateTo,
@@ -594,9 +780,23 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     } else if let slots = customLayoutSlots {
                         // Free placement in effect: empty slots stay
                         // empty instead of icons compacting forward.
+                        // The install placeholder takes the first
+                        // empty slot — where the new app will land —
+                        // or a new slot at the end when there is none.
+                        let pending = visiblePendingInstall
+                        let pendingSlotIndex = pending == nil
+                            ? nil
+                            : (slots.firstIndex(where: { $0 == nil }) ?? slots.count)
+                        let displaySlots = pendingSlotIndex == slots.count
+                            ? slots + [nil]
+                            : slots
                         LazyVGrid(columns: gridColumns, spacing: 20) {
-                            ForEach(makeSlots(slots)) { slot in
-                                normalSlotCell(slot: slot)
+                            ForEach(makeSlots(displaySlots)) { slot in
+                                if slot.index == pendingSlotIndex, let pending {
+                                    pendingInstallCell(pending)
+                                } else {
+                                    normalSlotCell(slot: slot)
+                                }
                             }
                         }
                         .padding(.horizontal, 20)
@@ -609,6 +809,9 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                                 gridCell(for: app)
                             }
                             .transition(.scale)
+                            if let pending = visiblePendingInstall {
+                                pendingInstallCell(pending)
+                            }
                         }
                         .padding(.horizontal, 20)
                         .padding(.top, 12)
@@ -691,29 +894,47 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
 
                 }
                 .softTopScrollEdge()
-            .background {
-                LCHomeBackgroundView(
-                    fileName: homeBackgroundFileName,
-                    blur: homeBackgroundBlur,
-                    dim: homeBackgroundDim
-                )
-            }
-            // Searchable goes on the scroll view itself, with the drawer
-            // placement pinned explicitly: the default automatic
-            // placement moves search to the bottom toolbar on iOS 26+,
-            // while the drawer with automatic display mode is the
-            // classic behaviour (hidden under the large title, pull
-            // down to reveal, swipe up / cancel to collapse).
+            // Searchable must live on the content inside the navigation
+            // view (not on the NavigationView itself) with the automatic
+            // drawer placement, otherwise the search bar never hides
+            // again when scrolling up.
             .searchable(
                 text: $searchContext.query,
                 placement: .navigationBarDrawer(displayMode: .automatic)
             )
             .homeNavigationBarMaterial(hasCustomBackground)
-            .navigationBarProgressBar(show:$installprogressVisible, progress: $installProgressPercentage)
             .coordinateSpace(name: "scroll")
             .onAppear {
                 if !didAppear {
                     onAppear()
+                }
+                // A source install may have claimed the placeholder
+                // before this view ever mounted; pick it up now and
+                // bring the placeholder into view once the tab
+                // switch has settled.
+                consumePendingInstall()
+                if sharedModel.pendingInstall != nil {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                        withAnimation {
+                            scrollProxy.scrollTo("pending-install", anchor: .center)
+                        }
+                    }
+                }
+            }
+            .onChange(of: sharedModel.pendingInstall?.id) { pendingId in
+                if sharedModel.pendingInstall?.phase == .downloading {
+                    // Indeterminate until the first progress callback,
+                    // not whatever the previous download ended at.
+                    downloadHelper.downloadProgress = -1
+                }
+                consumePendingInstall()
+                if pendingId != nil {
+                    // Let the placeholder land in the grid first.
+                    DispatchQueue.main.async {
+                        withAnimation {
+                            scrollProxy.scrollTo("pending-install", anchor: .center)
+                        }
+                    }
                 }
             }
             .onChange(of: searchContext.query) { query in
@@ -724,28 +945,27 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             }
 
             .navigationTitle("lc.appList.myApps".loc)
-            // Explicit large title: the search drawer hides under it.
-            // Left automatic, the title can resolve inline, and an
-            // inline title gives the drawer nothing to collapse into.
-            .navigationBarTitleDisplayMode(.large)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     if sharedModel.multiLCStatus != 2 {
-                        if !installprogressVisible {
-                            Menu {
-                                
-                                Button("lc.appList.installFromIpa".loc, systemImage: "doc.badge.plus", action: {
+                        // The placeholder icon carries the progress
+                        // now, so the + menu stays put while
+                        // installing; tapping an entry while busy
+                        // explains itself instead of vanishing into
+                        // a spinner.
+                        Menu {
+                            Button("lc.appList.installFromIpa".loc, systemImage: "doc.badge.plus", action: {
+                                if sharedModel.pendingInstall != nil {
+                                    showInstallBusy()
+                                } else {
                                     choosingIPA = true
-                                })
-                                Button("lc.appList.installFromUrl".loc, systemImage: "link.badge.plus", action: {
-                                    Task{ await startInstallFromUrl() }
-                                })
-                            } label: {
-                                Label("add", systemImage: "plus")
-                            }
-                            
-                        } else {
-                            ProgressView().progressViewStyle(.circular).padding(.horizontal, 8)
+                                }
+                            })
+                            Button("lc.appList.installFromUrl".loc, systemImage: "link.badge.plus", action: {
+                                Task{ await startInstallFromUrl() }
+                            })
+                        } label: {
+                            Label("add", systemImage: "plus")
                         }
                     }
                 }
@@ -807,6 +1027,8 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     }
                 }
             }
+            } // ScrollViewReader
+            } // ZStack
         }
         .navigationViewStyle(StackNavigationViewStyle())
         .alert("lc.common.error".loc, isPresented: $errorShow){
@@ -973,11 +1195,6 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             }
             return true
         }
-        .onReceive(NotificationCenter.default.publisher(for: NSNotification.InstallAppNotification)) { obj in
-            if let obj2 = obj.object as? [String: Any], let installUrl = obj2["url"] as? URL {
-                Task { await installFromUrl(urlStr: installUrl.absoluteString) }
-            }
-        }
     }
     
     var JITEnablingModal : some View {
@@ -1117,14 +1334,35 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
 
     
     func startInstallApp(_ fileUrl:URL) async {
+        guard sharedModel.pendingInstall == nil else {
+            showInstallBusy()
+            return
+        }
+        let pending = PendingInstall(
+            name: fileUrl.deletingPathExtension().lastPathComponent,
+            iconURL: nil,
+            bundleId: nil,
+            phase: .installing
+        )
+        sharedModel.pendingInstall = pending
+        if isRearranging {
+            endRearranging()
+        }
+        var installed = false
+        defer {
+            // On success installIpaFile clears the placeholder in
+            // the same block that appends the app; every other exit
+            // clears it here.
+            if !installed {
+                clearPendingInstall(id: pending.id)
+            }
+        }
         do {
-            self.installprogressVisible = true
-            try await installIpaFile(fileUrl)
+            installed = try await installIpaFile(fileUrl, pendingId: pending.id)
             try FileManager.default.removeItem(at: fileUrl)
         } catch {
             errorInfo = error.localizedDescription
             errorShow = true
-            self.installprogressVisible = false
         }
     }
     
@@ -1132,9 +1370,14 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         extract(path, destination, progress)
     }
     
-    func installIpaFile(_ url:URL) async throws {
+    /// Returns true only when the app was appended (the placeholder
+    /// is cleared in that same main-queue block, so the icon swaps
+    /// atomically). False means the user cancelled a choice or an
+    /// error was already shown; the caller clears the placeholder.
+    func installIpaFile(_ url:URL, pendingId: UUID) async throws -> Bool {
         let fm = FileManager()
-        
+        setPendingPhase(.installing, id: pendingId)
+
         let installProgress = Progress.discreteProgress(totalUnitCount: 100)
         self.installProgressPercentage = 0.0
         self.installObserver = installProgress.observe(\.fractionCompleted) { p, v in
@@ -1186,17 +1429,17 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             
             // we found a hidden app, we need to authenticate before proceeding
             if sameBundleIdApp.count > 0 && !sharedModel.isHiddenAppUnlocked {
+                setPendingPhase(.awaitingChoice, id: pendingId)
                 do {
                     if !(try await LCUtils.authenticateUser()) {
-                        self.installprogressVisible = false
-                        return
+                        return false
                     }
                 } catch {
                     errorInfo = error.localizedDescription
                     errorShow = true
-                    self.installprogressVisible = false
-                    return
+                    return false
                 }
+                setPendingPhase(.installing, id: pendingId)
             }
             
         }
@@ -1210,11 +1453,30 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 self.installOptions.append(AppReplaceOption(isReplace: true, nameOfFolderToInstall: app.appInfo.relativeBundlePath, appToReplace: app))
             }
 
-            guard let installOptionChosen = await installReplaceAlert.open() else {
+            let installOptionChosen: AppReplaceOption?
+            if LCUtils.appGroupUserDefault.bool(forKey: "LCDefaultOverwriteInstall"),
+               !sameBundleIdApp.isEmpty {
+                // Default overwrite: no alert, no awaitingChoice phase.
+                // Prefer the copy whose bundle folder matches the new
+                // package's default folder name; fall back to the first.
+                let defaultFolder = "\(newAppInfo.bundleIdentifier()!.sanitizeNonACSII()).app"
+                let target = sameBundleIdApp.first {
+                    $0.appInfo.relativeBundlePath == defaultFolder
+                } ?? sameBundleIdApp[0]
+                installOptionChosen = AppReplaceOption(
+                    isReplace: true,
+                    nameOfFolderToInstall: target.appInfo.relativeBundlePath,
+                    appToReplace: target
+                )
+            } else {
+                setPendingPhase(.awaitingChoice, id: pendingId)
+                installOptionChosen = await installReplaceAlert.open()
+                setPendingPhase(.installing, id: pendingId)
+            }
+            guard let installOptionChosen else {
                 // user cancelled
-                self.installprogressVisible = false
                 try fm.removeItem(at: payloadPath)
-                return
+                return false
             }
             
             if let appToReplace = installOptionChosen.appToReplace, appToReplace.uiIsShared {
@@ -1236,7 +1498,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         guard let finalNewApp else {
             errorInfo = "lc.appList.appInfoInitError".loc
             errorShow = true
-            return
+            return false
         }
         
         // patch and sign it
@@ -1296,11 +1558,18 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 }
             }
 
-            self.installprogressVisible = false
+            // Clear the placeholder in the same block that appends
+            // the app, so the two swap in one render.
+            self.clearPendingInstall(id: pendingId)
         }
+        return true
     }
-    
+
     func startInstallFromUrl() async {
+        guard sharedModel.pendingInstall == nil else {
+            showInstallBusy()
+            return
+        }
         guard let installUrlStr = await installUrlInput.open(), installUrlStr.count > 0 else {
             return
         }
@@ -1312,10 +1581,11 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     }
     
     func installFromPlist(urlStr: String) async {
-        if self.installprogressVisible {
+        guard sharedModel.pendingInstall == nil else {
+            showInstallBusy()
             return
         }
-        
+
         if sharedModel.multiLCStatus == 2 {
             errorInfo = "lc.appList.manageInPrimaryTip".loc
             errorShow = true
@@ -1341,7 +1611,28 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             errorShow = true
             return
         }
-        
+
+        // Claim the placeholder before fetching the plist; it is
+        // handed to installFromUrl once the IPA URL is known, and
+        // cleared here on every failure before that.
+        let pending = PendingInstall(
+            name: plistUrl.deletingPathExtension().lastPathComponent,
+            iconURL: nil,
+            bundleId: nil,
+            phase: .downloading
+        )
+        sharedModel.pendingInstall = pending
+        downloadHelper.downloadProgress = -1
+        if isRearranging {
+            endRearranging()
+        }
+        var handedOff = false
+        defer {
+            if !handedOff {
+                clearPendingInstall(id: pending.id)
+            }
+        }
+
         do {
             let (data, _) = try await URLSession.shared.data(from: plistUrl)
             
@@ -1369,37 +1660,74 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 return
             }
             
-            await installFromUrl(urlStr: ipaUrlStr)
-            
+            if let ipaName = URL(string: ipaUrlStr)?.deletingPathExtension().lastPathComponent,
+               !ipaName.isEmpty {
+                sharedModel.pendingInstall?.name = ipaName
+            }
+            handedOff = true
+            await installFromUrl(urlStr: ipaUrlStr, metadata: pending)
+
         } catch {
             errorInfo = error.localizedDescription
             errorShow = true
         }
     }
     
-    func installFromUrl(urlStr: String) async {
-        // ignore any install request if we are installing another app
-        if self.installprogressVisible {
+    /// `metadata` is the placeholder the caller already claimed
+    /// (sources tab, plist flow); nil means this call claims it,
+    /// after checking no other install is running. Busy requests
+    /// are told so, never silently dropped.
+    func installFromUrl(urlStr: String, metadata: PendingInstall? = nil) async {
+        if metadata == nil && sharedModel.pendingInstall != nil {
+            showInstallBusy()
             return
         }
-        
+
         if sharedModel.multiLCStatus == 2 {
+            if let metadata {
+                clearPendingInstall(id: metadata.id)
+            }
             errorInfo = "lc.appList.manageInPrimaryTip".loc
             errorShow = true
             return
         }
-        
+
         guard var installUrl = URL(string: urlStr) else {
+            if let metadata {
+                clearPendingInstall(id: metadata.id)
+            }
             errorInfo = "lc.appList.urlInvalidError".loc
             errorShow = true
             return
         }
-        
-        self.installprogressVisible = true
-        defer {
-            self.installprogressVisible = false
+
+        let pending: PendingInstall
+        if let metadata {
+            pending = metadata
+        } else {
+            pending = PendingInstall(
+                name: installUrl.deletingPathExtension().lastPathComponent,
+                iconURL: nil,
+                bundleId: nil,
+                phase: installUrl.isFileURL ? .installing : .downloading
+            )
+            sharedModel.pendingInstall = pending
+            downloadHelper.downloadProgress = -1
+            if isRearranging {
+                endRearranging()
+            }
         }
-        
+        var installed = false
+        defer {
+            // Success clears the placeholder atomically with the
+            // append inside installIpaFile; failure, cancellation
+            // and aborted choices clear it here, so no dead
+            // placeholder is left behind.
+            if !installed {
+                clearPendingInstall(id: pending.id)
+            }
+        }
+
         if installUrl.isFileURL {
             // install from local, we directly call local install method
             let fileExtension = installUrl.pathExtension.lowercased()
@@ -1447,7 +1775,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             }
             
             do {
-                try await installIpaFile(installUrl)
+                installed = try await installIpaFile(installUrl, pendingId: pending.id)
             } catch {
                 errorInfo = error.localizedDescription
                 errorShow = true
@@ -1481,9 +1809,14 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             if downloadHelper.cancelled {
                 return
             }
-            try await installIpaFile(destinationURL)
+            installed = try await installIpaFile(destinationURL, pendingId: pending.id)
             try fileManager.removeItem(at: destinationURL)
         } catch {
+            // A user-cancelled download can also surface as a thrown
+            // URLSession error; that is not an error to report.
+            if downloadHelper.cancelled {
+                return
+            }
             errorInfo = error.localizedDescription
             errorShow = true
         }

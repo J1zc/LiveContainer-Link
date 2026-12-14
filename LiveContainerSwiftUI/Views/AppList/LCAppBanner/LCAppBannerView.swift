@@ -132,9 +132,18 @@ final class LCAppBannerRootView: UIView {
         traitCollection: UITraitCollection
     ) {
         let icon = appInfo.iconIsDarkIcon(darkModeIcon) ?? UIImage()
-        let mainColor = Self.extractMainHueColor(appInfo: appInfo, icon: icon, darkModeIcon: darkModeIcon)
-        let accentColor = dynamicColors ? mainColor : (UIColor(named: "FontColor") ?? .systemBlue)
-        let textColor = Self.readableTextColor(for: accentColor, traitCollection: traitCollection)
+        // Skip the hue extraction (and its cache write) entirely when
+        // dynamic colors are off; the fallback doubles as the accent.
+        let mainColor = dynamicColors
+            ? Self.extractMainHueColor(appInfo: appInfo, icon: icon, darkModeIcon: darkModeIcon)
+            : (UIColor(named: "FontColor") ?? .systemBlue)
+        let accentColor = mainColor
+        // Card background normalized away from the system background
+        // and label color; also corrects already-cached dark colors.
+        let cardColor = mainColor.normalizedCardColor(
+            darkMode: traitCollection.userInterfaceStyle == .dark
+        )
+        let textColor = Self.readableTextColor(for: cardColor, traitCollection: traitCollection)
 
         iconImageView.image = icon
         nameLabel.text = model.displayName
@@ -157,7 +166,7 @@ final class LCAppBannerRootView: UIView {
         bit32Badge.backgroundColor = UIColor(named: "32BitBadgeColor") ?? .systemBlue
 
         visualBackgroundView.backgroundColor = dynamicColors
-            ? mainColor.withAlphaComponent(0.5)
+            ? cardColor.withAlphaComponent(0.5)
             : (UIColor(named: "AppBannerBG") ?? .secondarySystemBackground)
         runControl.update(
             color: accentColor,
@@ -174,7 +183,10 @@ final class LCAppBannerRootView: UIView {
         detailStack.accessibilityLabel = accessibilityParts.joined(separator: ", ")
     }
 
-    private static func extractMainHueColor(appInfo: LCAppInfo, icon: UIImage, darkModeIcon: Bool) -> UIColor {
+    /// Main hue color of an app icon, persisted on LCAppInfo
+    /// (cachedColor / cachedColorDark). Shared with the home-screen
+    /// grid cell's dynamic-color tile.
+    static func extractMainHueColor(appInfo: LCAppInfo, icon: UIImage, darkModeIcon: Bool) -> UIColor {
         if darkModeIcon, let cachedColor = appInfo.cachedColorDark {
             return cachedColor
         }

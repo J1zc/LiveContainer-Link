@@ -550,11 +550,13 @@ private extension Color {
 private enum LCSourcesDisplayMode: String, CaseIterable {
     case grouped
     case allApps
+    case updatable
 
     var displayName: String {
         switch self {
         case .grouped: return "lc.sources.displayMode.grouped".loc
         case .allApps: return "lc.sources.displayMode.allApps".loc
+        case .updatable: return "lc.sources.displayMode.updatable".loc
         }
     }
 
@@ -562,18 +564,25 @@ private enum LCSourcesDisplayMode: String, CaseIterable {
         switch self {
         case .grouped: return "books.vertical"
         case .allApps: return "list.bullet"
+        case .updatable: return "arrow.down.circle"
         }
     }
 }
 
 struct LCSourcesView: View {
+    /// Compact numeric date for the flat ("all apps") card header.
+    private static let releaseDateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter
+    }()
+
     @AppStorage("lcSourcesDisplayMode") private var displayMode: LCSourcesDisplayMode = .grouped
     @StateObject private var viewModel = AltStoreSourcesViewModel()
     @State private var errorMessage: String?
     @State private var sourcePendingRemoval: AltStoreSourcesViewModel.SourceItem?
-    // StateObject, not ObservedObject, so recreating this view does not
-    // swap in a fresh search context mid-presentation (see app list).
-    @StateObject var searchContext = SearchContext()
+    @ObservedObject public var searchContext: SearchContext = SearchContext()
     @State private var expandedSources: Set<URL> = []
     @State private var selectedAppDetail: SourceAppDetailSelection?
     @State private var isManagingSources = false
@@ -598,18 +607,30 @@ struct LCSourcesView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
                 } else {
                     ScrollView {
-                        if displayMode == .allApps {
+                        if displayMode != .grouped {
                             LazyVStack(spacing: 12) {
-                                ForEach(flatFilteredApps) { entry in
+                                ForEach(flatEntries) { entry in
                                     VStack(alignment: .leading, spacing: 4) {
-                                        Text(entry.sourceName)
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                            .padding(.leading, 4)
+                                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                            Text(entry.sourceName)
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(1)
+                                            Spacer(minLength: 8)
+                                            if let releaseDate = entry.latestReleaseDate {
+                                                Text(Self.releaseDateFormatter.string(from: releaseDate))
+                                                    .font(.caption)
+                                                    .foregroundStyle(.secondary)
+                                                    .lineLimit(1)
+                                            }
+                                        }
+                                        .padding(.horizontal, 4)
                                         LCSourceAppBanner(
                                             app: entry.app,
                                             source: entry.source,
+                                            installState: installState(for: entry.app),
                                             installAction: install(app:),
+                                            openAction: openInstalled,
                                             onSelect: {
                                                 selectedAppDetail = SourceAppDetailSelection(app: entry.app, source: entry.source)
                                             }
@@ -618,8 +639,12 @@ struct LCSourcesView: View {
                                     .padding(.horizontal)
                                 }
 
-                                if flatFilteredApps.isEmpty {
-                                    noAppsView
+                                if flatEntries.isEmpty {
+                                    if displayMode == .updatable && !isFiltering {
+                                        noUpdatesView
+                                    } else {
+                                        noAppsView
+                                    }
                                 }
                             }
                             .padding(.vertical)
@@ -634,6 +659,8 @@ struct LCSourcesView: View {
                                         isExpanded: expandedSources.contains(item.id),
                                         onRefresh: { Task { await viewModel.refreshSource(item) } },
                                         onInstall: install(app:),
+                                        installState: installState(for:),
+                                        onOpen: openInstalled,
                                         onSelect: { app, source in
                                             selectedAppDetail = SourceAppDetailSelection(app: app, source: source)
                                         },
@@ -652,18 +679,15 @@ struct LCSourcesView: View {
                         }
                     }
                     .softTopScrollEdge()
-                    // Searchable on the scroll view itself (not the
-                    // surrounding Group), drawer placement pinned so
-                    // iOS 26+ does not move search to the bottom
-                    // toolbar; automatic display mode hides it under
-                    // the large title until pulled down. The empty
-                    // state has no scroll view and needs no search.
-                    .searchable(
-                        text: $searchContext.query,
-                        placement: .navigationBarDrawer(displayMode: .automatic)
-                    )
                 }
             }
+            // Automatic drawer placement inside the navigation view so the
+            // search bar hides again when scrolling up (the previous
+            // .always placement pinned it open).
+            .searchable(
+                text: $searchContext.query,
+                placement: .navigationBarDrawer(displayMode: .automatic)
+            )
             .background(
                 NavigationLink(
                     isActive: Binding<Bool>(
@@ -675,7 +699,9 @@ struct LCSourcesView: View {
                         LCSourceAppDetailView(
                             app: selectedAppDetail.app,
                             source: selectedAppDetail.source,
-                            onInstallURL: install(url:)
+                            installState: installState(for: selectedAppDetail.app),
+                            onInstall: install(pending:),
+                            onOpen: openInstalled
                         )
                     }
                 } label: {
@@ -684,9 +710,6 @@ struct LCSourcesView: View {
                 .hidden()
             )
             .navigationTitle("lc.tabView.sources".loc)
-            // Explicit large title for the search drawer to hide under
-            // (see app list).
-            .navigationBarTitleDisplayMode(.large)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     if viewModel.isRefreshingAll {
@@ -841,6 +864,33 @@ struct LCSourcesView: View {
         }
     }
 
+    /// Flat list for the current mode: all apps, or only installed
+    /// apps whose source latest version is newer (same install-state
+    /// judgement as the row button). Search filtering and release
+    /// date ordering come from flatFilteredApps.
+    private var flatEntries: [FlatSourceApp] {
+        guard displayMode == .updatable else {
+            return flatFilteredApps
+        }
+        return flatFilteredApps.filter { entry in
+            if case .update = installState(for: entry.app) {
+                return true
+            }
+            return false
+        }
+    }
+
+    private var noUpdatesView: some View {
+        VStack(spacing: 8) {
+            Text("lc.sources.noUpdates".loc)
+                .foregroundStyle(.gray)
+                .multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity)
+        .frame(minHeight: 160, alignment: .center)
+        .padding(.horizontal)
+    }
+
     private var noAppsView: some View {
         VStack(spacing: 8) {
             Text("lc.sources.section.noApps".loc)
@@ -898,24 +948,51 @@ struct LCSourcesView: View {
         return true
     }
     
+    private func installState(for app: AltStoreSourceApp) -> LCSourceInstallState {
+        sharedModel.sourceInstallState(
+            bundleIdentifier: app.bundleIdentifier,
+            latestVersion: app.latestVersion?.version
+        )
+    }
+
+    private func openInstalled(_ model: LCAppModel) {
+        model.launchFromHomeScreen { message in
+            errorMessage = message
+        }
+    }
+
     @MainActor
     private func install(app: AltStoreSourceApp) {
         guard let downloadURL = app.latestVersion?.downloadURL else {
             errorMessage = "lc.sources.error.missingDownload".loc
             return
         }
-        install(url: downloadURL)
+        install(pending: PendingInstall(
+            name: app.name,
+            iconURL: app.iconURL,
+            bundleId: app.bundleIdentifier,
+            phase: .downloading,
+            downloadURL: downloadURL
+        ))
     }
 
     /// Shared install entry point: the row button installs the latest
-    /// version, the detail page can install any listed version.
+    /// version, the detail page can install any listed version. The
+    /// pending install (with name/icon for the home-screen
+    /// placeholder) is claimed before switching tabs; the app list
+    /// consumes its downloadURL whenever it mounts or observes the
+    /// change, so no timed notification can be lost. Only one
+    /// install runs at a time — a second tap is told so here instead
+    /// of being silently dropped on the other tab.
     @MainActor
-    private func install(url downloadURL: URL) {
+    private func install(pending: PendingInstall) {
+        guard sharedModel.pendingInstall == nil else {
+            errorMessage = "lc.appList.installBusy".loc
+            return
+        }
+        sharedModel.pendingInstall = pending
         withAnimation {
             DataManager.shared.model.selectedTab = .apps
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-            NotificationCenter.default.post(name: NSNotification.InstallAppNotification, object: ["url": downloadURL])
         }
     }
     
@@ -1085,6 +1162,8 @@ private struct AltStoreSourceSectionView: View {
     let isExpanded: Bool
     let onRefresh: () -> Void
     let onInstall: (AltStoreSourceApp) -> Void
+    let installState: (AltStoreSourceApp) -> LCSourceInstallState
+    let onOpen: (LCAppModel) -> Void
     let onSelect: (AltStoreSourceApp, AltStoreSource) -> Void
     let onRemove: () -> Void
     let toggleExpanded: () -> Void
@@ -1110,6 +1189,9 @@ private struct AltStoreSourceSectionView: View {
                 } else {
                     Menu {
                         Button("lc.sources.refresh".loc, systemImage: "arrow.clockwise", action: onRefresh)
+                        Button("lc.common.copy".loc, systemImage: "doc.on.doc") {
+                            UIPasteboard.general.string = item.url.absoluteString
+                        }
                         Button("lc.sources.removeSource".loc, systemImage: "trash", role: .destructive, action: onRemove)
                     } label: {
                         Image(systemName: "ellipsis.circle")
@@ -1151,7 +1233,9 @@ private struct AltStoreSourceSectionView: View {
                         LCSourceAppBanner(
                             app: app,
                             source: source,
+                            installState: installState(app),
                             installAction: onInstall,
+                            openAction: onOpen,
                             onSelect: { onSelect(app, source) }
                         )
                     }
@@ -1180,10 +1264,23 @@ private struct AltStoreSourceSectionView: View {
 private struct LCSourceAppBanner: View {
     let app: AltStoreSourceApp
     let source: AltStoreSource
+    let installState: LCSourceInstallState
     let installAction: (AltStoreSourceApp) -> Void
+    let openAction: (LCAppModel) -> Void
     let onSelect: () -> Void
+
+    private var actionTitle: String {
+        switch installState {
+        case .install:
+            return "lc.common.install".loc
+        case .update:
+            return "lc.common.update".loc
+        case .open:
+            return "lc.common.open".loc
+        }
+    }
     
-    @AppStorage("dynamicColors") private var dynamicColors = true
+    @AppStorage("dynamicColors", store: LCUtils.appGroupUserDefault) private var dynamicColors = true
     @Environment(\.colorScheme) var colorScheme
     
     private var primaryColor: Color {
@@ -1191,14 +1288,21 @@ private struct LCSourceAppBanner: View {
         return app.tintColor ?? source.tintColor ?? Color("FontColor")
     }
     
+    /// Card background color normalized away from the system
+    /// background and label color (source tint colors can be
+    /// near-black/near-white). The install capsule keeps the raw
+    /// primary color.
+    private var cardColor: Color {
+        primaryColor.normalizedCardColor(darkMode: colorScheme == .dark)
+    }
+
     private var textColor: Color {
-        _ = colorScheme == .dark // trigger refresh
-        let color = dynamicColors ? primaryColor : Color("FontColor")
+        let color = dynamicColors ? cardColor : Color("FontColor")
         return color.readableTextColor()
     }
-    
+
     private var backgroundColor: Color {
-        dynamicColors ? primaryColor.opacity(0.5) : Color("AppBannerBG")
+        dynamicColors ? cardColor.opacity(0.5) : Color("AppBannerBG")
     }
     
     private var metadataText: String {
@@ -1259,9 +1363,13 @@ private struct LCSourceAppBanner: View {
             .contentShape(Rectangle())
             .onTapGesture { onSelect() }
             Button {
-                installAction(app)
+                if case .open(let model) = installState {
+                    openAction(model)
+                } else {
+                    installAction(app)
+                }
             } label: {
-                Text("lc.common.install".loc)
+                Text(actionTitle)
                     .bold()
                     .foregroundColor(.white)
                     .lineLimit(1)

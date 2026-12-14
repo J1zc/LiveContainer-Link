@@ -36,6 +36,7 @@ struct LCAppGridCell: View {
     @ObservedObject var model: LCAppModel
     let delegate: LCAppBannerDelegate
     let darkModeIcon: Bool
+    var dynamicColors: Bool = true
     let onCustomBackground: Bool
     let iconSize: CGFloat
     let onError: (String) -> Void
@@ -50,10 +51,14 @@ struct LCAppGridCell: View {
     var onDragChanged: ((CGPoint) -> Void)? = nil
     var onDragEnded: (() -> Void)? = nil
 
+    @Environment(\.colorScheme) private var colorScheme
     @State private var exportDocument = LCIconExportDocument(data: Data())
     @State private var exportFileName = "Icon"
     @State private var exportPresented = false
-    @State private var wiggling = false
+    // Icon main-hue color for the dynamic-color tile, computed once
+    // (and on dark-icon / toggle changes), never in body: extraction
+    // may write the persisted cache on LCAppInfo.
+    @State private var iconTint: Color? = nil
 
     private var icon: UIImage {
         model.appInfo.iconIsDarkIcon(darkModeIcon) ?? UIImage()
@@ -82,12 +87,62 @@ struct LCAppGridCell: View {
             }
     }
 
-    @ViewBuilder
+    // Wiggle is derived from wall-clock time via TimelineView instead
+    // of a repeatForever animation on a Bool: assigning an equal value
+    // (even slots, whose phase matched the initial state) never
+    // attached an animation, so half the icons sat still. 0.52s is
+    // the full back-and-forth period (the old 0.13s autoreversing
+    // ease covered a quarter of it); adjacent slots run half a cycle
+    // apart. Paused outside edit mode / while dragging, where the
+    // angle is pinned to 0.
     private var cellContent: some View {
+        TimelineView(
+            .animation(minimumInterval: 1.0 / 30.0, paused: !(isEditing && !isDragging))
+        ) { context in
+            cellBody(angle: wiggleAngle(at: context.date))
+        }
+        .onAppear {
+            updateIconTint()
+        }
+        .onChange(of: dynamicColors) { _ in
+            updateIconTint()
+        }
+        .onChange(of: darkModeIcon) { _ in
+            updateIconTint()
+        }
+        .onChange(of: colorScheme) { _ in
+            updateIconTint()
+        }
+        .onChange(of: model.appInfo.relativeBundlePath) { _ in
+            updateIconTint()
+        }
+    }
+
+    private func wiggleAngle(at date: Date) -> Double {
+        guard isEditing, !isDragging else {
+            return 0
+        }
+        let phase = wigglePhase ? 0.0 : Double.pi
+        let t = date.timeIntervalSinceReferenceDate
+        return sin(t * 2 * Double.pi / 0.52 + phase) * 1.3
+    }
+
+    private func updateIconTint() {
+        guard dynamicColors else {
+            iconTint = nil
+            return
+        }
+        iconTint = Color(uiColor: LCAppBannerRootView.extractMainHueColor(
+            appInfo: model.appInfo,
+            icon: icon,
+            darkModeIcon: darkModeIcon
+        ).normalizedCardColor(darkMode: colorScheme == .dark))
+    }
+
+    @ViewBuilder
+    private func cellBody(angle: Double) -> some View {
         let content = VStack(spacing: 6) {
-            IconImageView(icon: icon)
-                .frame(width: iconSize, height: iconSize)
-                .shadow(color: .black.opacity(onCustomBackground ? 0.25 : 0.12), radius: 3, x: 0, y: 2)
+            iconView
             Text(model.displayName)
                 .font(.system(size: 12))
                 .foregroundColor(onCustomBackground ? .white : .primary)
@@ -99,23 +154,23 @@ struct LCAppGridCell: View {
         }
         .frame(maxWidth: .infinity)
         .contentShape(Rectangle())
-        .rotationEffect(.degrees(isEditing && !isDragging ? (wiggling ? 1.3 : -1.3) : 0))
-        .animation(
-            isEditing && !isDragging
-                ? .easeInOut(duration: 0.13).repeatForever(autoreverses: true)
-                : .default,
-            value: wiggling
+        // Dynamic colors: a pale tile in the icon's main hue behind
+        // the whole cell; no tile at all when the setting is off.
+        .background {
+            if dynamicColors, let iconTint {
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(iconTint.opacity(onCustomBackground ? 0.30 : 0.16))
+                    .padding(.horizontal, 1)
+                    .padding(.vertical, -4)
+            }
+        }
+        .animation(.easeInOut(duration: 0.2), value: dynamicColors)
+        // Rotate around the icon's center, not the cell's (the name
+        // below would otherwise swing the icon off its slot).
+        .rotationEffect(
+            .degrees(angle),
+            anchor: UnitPoint(x: 0.5, y: (iconSize / 2) / (iconSize + 36))
         )
-        .onAppear {
-            // Flip after appearing so the repeatForever animation has a
-            // value change to attach to for every cell.
-            wiggling = !wigglePhase
-        }
-        .onChange(of: isEditing) { editing in
-            // Restart the wiggle each time edit mode begins so the
-            // repeatForever animation actually attaches.
-            wiggling = editing ? !wigglePhase : wigglePhase
-        }
 
         if isEditing {
             content.highPriorityGesture(
@@ -127,30 +182,47 @@ struct LCAppGridCell: View {
                         onDragEnded?()
                     }
             )
-        } else if #available(iOS 16.0, *) {
-            content
-                .onTapGesture {
-                    launch()
-                }
-                .contextMenu {
-                    contextMenuContent
-                } preview: {
-                    // Only the icon itself grows on long press: no name,
-                    // no translucent card behind it. 1.25x matches the
-                    // home screen's modest lift (60pt icon -> 75pt);
-                    // 1.8x dwarfed the menu.
-                    IconImageView(icon: icon)
-                        .frame(width: iconSize * 1.25, height: iconSize * 1.25)
-                        .background(Color.clear)
-                }
         } else {
-            content
-                .onTapGesture {
-                    launch()
-                }
-                .contextMenu {
-                    contextMenuContent
-                }
+            // Tap stays on the whole cell (icon + name); the context
+            // menu lives on the icon itself (see iconView), so its
+            // preview lifts just the icon. Long-pressing the name no
+            // longer opens the menu.
+            content.onTapGesture {
+                launch()
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var iconView: some View {
+        let image = IconImageView(icon: icon)
+            .frame(width: iconSize, height: iconSize)
+            .shadow(color: .black.opacity(onCustomBackground ? 0.25 : 0.12), radius: 3, x: 0, y: 2)
+
+        if isEditing {
+            image
+        } else if #available(iOS 16.0, *) {
+            image.contextMenu {
+                contextMenuContent
+            } preview: {
+                // Only the icon itself grows on long press: no name,
+                // no translucent card behind it. 1.25x matches the
+                // home screen's modest lift (60pt icon -> 75pt);
+                // 1.8x dwarfed the menu.
+                let previewSize = iconSize * 1.25
+                let cornerRadius = previewSize * 0.2667
+                let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                IconImageView(icon: icon)
+                    .frame(width: previewSize, height: previewSize)
+                    .clipShape(shape)
+                    .contentShape(shape)
+                    .background(Color.clear, in: shape)
+                    .shadow(color: .black.opacity(0.25), radius: 12, x: 0, y: 6)
+            }
+        } else {
+            image.contextMenu {
+                contextMenuContent
+            }
         }
     }
 
@@ -234,22 +306,7 @@ struct LCAppGridCell: View {
     // MARK: - Actions (ported from LCAppBannerViewController)
 
     private func launch() {
-        if #available(iOS 16.0, *),
-           let currentDataFolder = model.uiSelectedContainer?.folderName,
-           MultitaskManager.isUsing(container: currentDataFolder) {
-            var found = false
-            if #available(iOS 16.1, *) {
-                found = MultitaskWindowManager.openExistingAppWindow(dataUUID: currentDataFolder)
-            }
-            if !found {
-                found = MultitaskDockManager.shared.bringMultitaskViewToFront(uuid: currentDataFolder)
-            }
-            if found {
-                return
-            }
-        }
-
-        Task { await runApp() }
+        model.launchFromHomeScreen(onError: onError)
     }
 
     private func runApp(multitask: Bool? = nil) async {

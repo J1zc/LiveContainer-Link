@@ -51,7 +51,6 @@ struct LCTabView: View {
                 .tag(LCTabIdentifier.settings)
         }
         .tabBarMinimizeOnScroll(tabBarMinimizeOnScroll)
-        .downloadAlert(helper: downloadHelper)
         .environmentObject(downloadHelper)
         .alert("lc.common.error".loc, isPresented: $errorShow){
             Button("lc.common.ok".loc, action: {

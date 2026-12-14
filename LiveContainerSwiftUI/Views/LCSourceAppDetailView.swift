@@ -12,12 +12,25 @@ import UIKit
 struct LCSourceAppDetailView: View {
     let app: AltStoreSourceApp
     let source: AltStoreSource
-    /// Installs the given download URL through the same flow the
-    /// sources list row button uses.
-    let onInstallURL: (URL) -> Void
+    /// Installs through the same flow the sources list row button
+    /// uses, carrying the app's name/icon/bundle id so the
+    /// home-screen placeholder can show them while downloading.
+    let installState: LCSourceInstallState
+    let onInstall: (PendingInstall) -> Void
+    let onOpen: (LCAppModel) -> Void
+
+    private func install(version: AltStoreSourceAppVersion) {
+        onInstall(PendingInstall(
+            name: app.name,
+            iconURL: app.iconURL,
+            bundleId: app.bundleIdentifier,
+            phase: .downloading,
+            downloadURL: version.downloadURL
+        ))
+    }
 
     @Environment(\.openURL) private var openURL
-    @AppStorage("dynamicColors") private var dynamicColors = true
+    @AppStorage("dynamicColors", store: LCUtils.appGroupUserDefault) private var dynamicColors = true
     @State private var selectedScreenshotIndex = 0
     @State private var isScreenshotPreviewPresented = false
 
@@ -133,13 +146,28 @@ struct LCSourceAppDetailView: View {
         .frame(minHeight: 100)
     }
 
+    private var actionTitle: String {
+        switch installState {
+        case .install:
+            return "lc.common.install".loc
+        case .update:
+            return "lc.common.update".loc
+        case .open:
+            return "lc.common.open".loc
+        }
+    }
+
     @ViewBuilder
     private var installButton: some View {
-        if let downloadURL = latestVersion?.downloadURL {
+        if let latestVersion {
             Button {
-                onInstallURL(downloadURL)
+                if case .open(let model) = installState {
+                    onOpen(model)
+                } else {
+                    install(version: latestVersion)
+                }
             } label: {
-                Text("lc.common.install".loc)
+                Text(actionTitle)
                     .font(.headline).bold()
                     .foregroundColor(.white)
                     .lineLimit(1)
@@ -377,7 +405,7 @@ struct LCSourceAppDetailView: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     Button {
-                        onInstallURL(version.downloadURL)
+                        install(version: version)
                     } label: {
                         Text("lc.common.install".loc)
                             .font(.subheadline).bold()

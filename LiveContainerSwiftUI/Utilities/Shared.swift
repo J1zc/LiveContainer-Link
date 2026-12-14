@@ -52,9 +52,40 @@ struct LCPath {
     }
 }
 
+/// The one app currently downloading / installing, shown as a
+/// placeholder icon on the home screen. Lives on SharedModel so the
+/// sources tab can claim the install slot (and hand over the app's
+/// name/icon) before switching to the apps tab, and so every install
+/// entry point can check busyness instead of silently dropping the
+/// request. Only one install runs at a time: a non-nil value means
+/// busy, and it is cleared exactly when the install finishes, fails,
+/// or is cancelled.
+struct PendingInstall: Equatable {
+    enum Phase: Equatable {
+        case downloading
+        case installing
+        /// Blocked on a user choice (replace-existing alert, hidden
+        /// app authentication); no progress to report.
+        case awaitingChoice
+    }
+
+    let id = UUID()
+    var name: String
+    var iconURL: URL?
+    var bundleId: String?
+    var phase: Phase = .downloading
+    /// Download request not yet picked up by the app list. The
+    /// sources tab writes the pending install (with this set) before
+    /// switching tabs; the app list consumes it on appear / on change
+    /// and clears the field, so a request is never lost just because
+    /// the home screen was not mounted yet, and never runs twice.
+    var downloadURL: URL?
+}
+
 class SharedModel: ObservableObject {
     @Published var selectedTab: LCTabIdentifier = .apps
     @Published var deepLink: URL?
+    @Published var pendingInstall: PendingInstall?
     
     @Published var isHiddenAppUnlocked = false
     @Published var developerMode = false
@@ -105,6 +136,143 @@ class SharedModel: ObservableObject {
 class DataManager {
     static let shared = DataManager()
     let model = SharedModel()
+}
+
+/// What a source app's action button should do, based on the
+/// installed apps with the same bundle identifier.
+enum LCSourceInstallState {
+    case install
+    case update
+    /// Installed and already at (or past) the source's latest
+    /// version; carries the copy to launch.
+    case open(LCAppModel)
+}
+
+enum LCVersionCompare {
+    /// Compares two version strings by their dotted numeric core
+    /// ("1.10" > "1.9", "1.2" == "1.2.0", leading "v" ignored).
+    /// Returns nil when the strings cannot be compared reliably:
+    /// no numeric core ("Unknown", "?"), or equal cores with
+    /// differing suffixes ("2.0-beta" vs "2.0") — callers treat
+    /// nil as "show update" rather than risk hiding it.
+    static func compare(_ lhs: String, _ rhs: String) -> ComparisonResult? {
+        guard let left = parse(lhs), let right = parse(rhs) else {
+            return nil
+        }
+        let count = max(left.core.count, right.core.count)
+        for index in 0..<count {
+            let leftComponent = index < left.core.count ? left.core[index] : 0
+            let rightComponent = index < right.core.count ? right.core[index] : 0
+            if leftComponent != rightComponent {
+                return leftComponent < rightComponent ? .orderedAscending : .orderedDescending
+            }
+        }
+        if left.suffix == right.suffix {
+            return .orderedSame
+        }
+        return nil
+    }
+
+    private static func parse(_ version: String) -> (core: [Int], suffix: String)? {
+        var text = version.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if text.hasPrefix("v"), text.dropFirst().first?.isNumber == true {
+            text = String(text.dropFirst())
+        }
+        // Build metadata does not affect precedence.
+        if let plusIndex = text.firstIndex(of: "+") {
+            text = String(text[..<plusIndex])
+        }
+        var core: [Int] = []
+        var suffix = ""
+        for component in text.split(separator: ".", omittingEmptySubsequences: false) {
+            if suffix.isEmpty, let number = Int(component), number >= 0 {
+                core.append(number)
+            } else if suffix.isEmpty, let number = Int(component.prefix(while: { $0.isNumber })),
+                      !component.prefix(while: { $0.isNumber }).isEmpty {
+                // "1.2beta" / "1.2-rc1": numeric part joins the
+                // core, the rest becomes the suffix.
+                core.append(number)
+                suffix = String(component.dropFirst(String(number).count))
+            } else {
+                suffix += (suffix.isEmpty ? "" : ".") + component
+            }
+        }
+        guard !core.isEmpty else {
+            return nil
+        }
+        return (core, suffix)
+    }
+}
+
+extension SharedModel {
+    /// Install-button state for a source app. Matches installed
+    /// apps (including hidden and 32-bit lists) by bundle
+    /// identifier, case-insensitively; with several copies the
+    /// newest installed version wins. No source version info or
+    /// an uncomparable installed version shows "update" instead
+    /// of hiding the button.
+    func sourceInstallState(bundleIdentifier: String, latestVersion: String?) -> LCSourceInstallState {
+        let target = bundleIdentifier.lowercased()
+        let matches = (apps + hiddenApps + arm32EmuApps).filter {
+            $0.bundleIdentifier.lowercased() == target
+        }
+        guard !matches.isEmpty else {
+            return .install
+        }
+        guard let latestVersion, !latestVersion.isEmpty else {
+            return .update
+        }
+        for match in matches {
+            guard let result = LCVersionCompare.compare(match.version, latestVersion) else {
+                continue
+            }
+            if result == .orderedSame || result == .orderedDescending {
+                return .open(match)
+            }
+        }
+        return .update
+    }
+}
+
+extension LCAppModel {
+    /// The home-screen tap-to-launch path, shared with the sources
+    /// "open" button: bring an existing multitask window to the
+    /// front when there is one, authenticate locked apps, then
+    /// launch with the selected (default/last) container.
+    func launchFromHomeScreen(onError: @escaping (String) -> Void) {
+        if #available(iOS 16.0, *),
+           let currentDataFolder = uiSelectedContainer?.folderName,
+           MultitaskManager.isUsing(container: currentDataFolder) {
+            var found = false
+            if #available(iOS 16.1, *) {
+                found = MultitaskWindowManager.openExistingAppWindow(dataUUID: currentDataFolder)
+            }
+            if !found {
+                found = MultitaskDockManager.shared.bringMultitaskViewToFront(uuid: currentDataFolder)
+            }
+            if found {
+                return
+            }
+        }
+
+        Task {
+            if appInfo.isLocked && !DataManager.shared.model.isHiddenAppUnlocked {
+                do {
+                    if !(try await LCUtils.authenticateUser()) {
+                        return
+                    }
+                } catch {
+                    onError(error.localizedDescription)
+                    return
+                }
+            }
+            do {
+                try await runApp(multitask: nil)
+            } catch {
+                onError(error.localizedDescription)
+            }
+        }
+    }
 }
 
 class AlertHelper<T> : ObservableObject {
@@ -193,7 +361,94 @@ extension UTType {
     static let p12 = UTType(filenameExtension: "p12")!
 }
 
+extension UIColor {
+    /// Dynamic card/tile background color normalized away from both
+    /// the system background and the label color on top of it.
+    ///
+    /// Icon-derived colors can be near-black (dark icons) or
+    /// near-white (light icons); used at 0.16–0.5 alpha over the
+    /// system background they collapse into it (pure black card in
+    /// dark mode). This clamps the color's relative luminance into
+    /// a band that stays clearly distinct from the background after
+    /// alpha compositing while keeping label text readable:
+    /// dark mode 0.10–0.32 (white label), light mode 0.08–0.38
+    /// (black label). Luminance (not HSB brightness) is what is
+    /// clamped, so dark blues/purples get lifted more than yellows.
+    /// Achromatic colors (black/white/gray icons) become a neutral
+    /// mid gray with a hint of the original hue instead of pure
+    /// black/white. Applied at the use site, so colors already in
+    /// the persisted cache are corrected too.
+    func normalizedCardColor(darkMode: Bool) -> UIColor {
+        var hue: CGFloat = 0
+        var saturation: CGFloat = 0
+        var brightness: CGFloat = 0
+        var alpha: CGFloat = 0
+        guard getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: &alpha),
+              alpha > 0.01 else {
+            return self
+        }
+
+        if saturation < 0.08 {
+            return UIColor(
+                hue: hue,
+                saturation: min(saturation * 2, 0.10),
+                brightness: darkMode ? 0.58 : 0.55,
+                alpha: 1
+            )
+        }
+
+        let clampedSaturation = min(max(saturation, 0.30), 0.85)
+        var clampedBrightness = darkMode
+            ? min(max(brightness, 0.45), 0.90)
+            : min(max(brightness, 0.35), 0.85)
+        let luminanceRange: ClosedRange<CGFloat> = darkMode ? 0.10...0.32 : 0.08...0.38
+
+        func luminance(brightness: CGFloat) -> CGFloat {
+            let color = UIColor(
+                hue: hue,
+                saturation: clampedSaturation,
+                brightness: brightness,
+                alpha: 1
+            )
+            var red: CGFloat = 0
+            var green: CGFloat = 0
+            var blue: CGFloat = 0
+            var componentAlpha: CGFloat = 0
+            color.getRed(&red, green: &green, blue: &blue, alpha: &componentAlpha)
+            func linearize(_ component: CGFloat) -> CGFloat {
+                component <= 0.03928
+                    ? component / 12.92
+                    : pow((component + 0.055) / 1.055, 2.4)
+            }
+            return 0.2126 * linearize(red)
+                + 0.7152 * linearize(green)
+                + 0.0722 * linearize(blue)
+        }
+
+        for _ in 0..<32 {
+            let current = luminance(brightness: clampedBrightness)
+            if luminanceRange.contains(current) {
+                break
+            }
+            clampedBrightness = current < luminanceRange.lowerBound
+                ? min(clampedBrightness * 1.08, 1)
+                : max(clampedBrightness * 0.92, 0.05)
+        }
+
+        return UIColor(
+            hue: hue,
+            saturation: clampedSaturation,
+            brightness: clampedBrightness,
+            alpha: 1
+        )
+    }
+}
+
 extension Color {
+    func normalizedCardColor(darkMode: Bool) -> Color {
+        Color(uiColor: UIColor(self).normalizedCardColor(darkMode: darkMode))
+    }
+
     func readableTextColor() -> Color {
         let color = Color(.systemBackground)
         let percentage = 0.5
@@ -299,10 +554,6 @@ struct JITStreamerEBMountResponse : Codable {
 }
 
 
-
-extension NSNotification {
-    static let InstallAppNotification = Notification.Name.init("InstallAppNotification")
-}
 
 public enum LCTabIdentifier: Hashable {
     case sources
