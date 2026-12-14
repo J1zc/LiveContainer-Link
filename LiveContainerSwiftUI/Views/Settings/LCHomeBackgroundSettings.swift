@@ -139,8 +139,28 @@ struct LCHomeBackgroundSettingsView: View {
 
     private func phoneFrame(target: LCHomeBackgroundPickTarget, fileName: String) -> some View {
         let width: CGFloat = 138
-        let height: CGFloat = 282
+        // iPhone Pro screen proportions (402x874pt, ~55pt continuous
+        // display corner radius), scaled to the preview width.
+        let height: CGFloat = width * 874 / 402
+        let screenCornerRadius: CGFloat = width * 55 / 402
         let isDark = target == .dark
+
+        // Dock metrics are all ratios of the frame width, mirroring a
+        // real home screen (dock inset ~4% of screen width per side,
+        // icons ~16% of screen width), so the dock always fits inside
+        // the frame at any preview size: side insets + inner padding +
+        // 4 icons + 3 gaps add up to exactly the frame width.
+        let dockSideInset = width * 0.043
+        let dockWidth = width - dockSideInset * 2
+        let dockIconSize = width * 0.159
+        let dockInnerPaddingH = width * 0.05
+        let dockInnerPaddingV = width * 0.05
+        let dockSpacing = (dockWidth - dockInnerPaddingH * 2 - dockIconSize * 4) / 3
+        let dockHeight = dockIconSize + dockInnerPaddingV * 2
+        // Real dock corner radius is ~30% of the dock height, not a
+        // near-capsule.
+        let dockCornerRadius = dockHeight * 0.3
+        let dockIconCornerRadius = dockIconSize * 0.27
         return ZStack {
             // Wallpaper (or a stand-in gradient when none is set), with
             // the same blur/dim the home screen applies.
@@ -210,20 +230,21 @@ struct LCHomeBackgroundSettingsView: View {
 
                 Spacer()
 
-                HStack(spacing: 14) {
+                HStack(spacing: dockSpacing) {
                     ForEach(0..<4, id: \.self) { _ in
-                        RoundedRectangle(cornerRadius: 6)
+                        RoundedRectangle(cornerRadius: dockIconCornerRadius)
                             .fill(Color.white.opacity(0.55))
-                            .frame(width: 22, height: 22)
+                            .frame(width: dockIconSize, height: dockIconSize)
                     }
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 7)
+                .padding(.horizontal, dockInnerPaddingH)
+                .padding(.vertical, dockInnerPaddingV)
+                .frame(width: dockWidth, height: dockHeight)
                 .background(
-                    RoundedRectangle(cornerRadius: 16)
+                    RoundedRectangle(cornerRadius: dockCornerRadius)
                         .fill(Color.white.opacity(0.28))
                 )
-                .padding(.bottom, 10)
+                .padding(.bottom, width * 0.072)
             }
             .foregroundColor(fileName.isEmpty && !isDark ? .black : .white)
             .shadow(
@@ -244,9 +265,9 @@ struct LCHomeBackgroundSettingsView: View {
             }
         }
         .frame(width: width, height: height)
-        .clipShape(RoundedRectangle(cornerRadius: 30))
+        .clipShape(RoundedRectangle(cornerRadius: screenCornerRadius, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 30)
+            RoundedRectangle(cornerRadius: screenCornerRadius, style: .continuous)
                 .stroke(Color.primary.opacity(0.35), lineWidth: 2)
         )
         .shadow(color: .black.opacity(0.18), radius: 8, x: 0, y: 4)

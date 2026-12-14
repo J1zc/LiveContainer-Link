@@ -38,32 +38,49 @@ struct LCTweakFolderView : View {
     @StateObject private var renameFileInput = InputHelper()
     
     @State private var choosingTweak = false
-    
+
+    @State private var choosingIPA = false
+
+    @State private var extractSession: LCTweakExtractSession?
+
     @State private var isTweakSigning = false
-    
+
     init(baseUrl: URL, isRoot: Bool = false) {
         _baseUrl = State(initialValue: baseUrl)
         self.isRoot = isRoot
-        var tmpTweakItems : [LCTweakItem] = []
-        let fm = FileManager()
         do {
-            let files = try fm.contentsOfDirectory(atPath: baseUrl.path)
-            for fileName in files {
-                let fileUrl = baseUrl.appendingPathComponent(fileName)
-                var isFolder : ObjCBool = false
-                fm.fileExists(atPath: fileUrl.path, isDirectory: &isFolder)
-                let isEnabled = !fileName.hasSuffix(LCTweakItem.disabledSuffix)
-                let baseName = isEnabled ? fileName : String(fileName.dropLast(LCTweakItem.disabledSuffix.count))
-                let isFramework = isFolder.boolValue && baseName.hasSuffix(".framework")
-                let isTweak = !isFolder.boolValue && baseName.hasSuffix(".dylib")
-                tmpTweakItems.append(LCTweakItem(fileUrl: fileUrl, isFolder: isFolder.boolValue, isFramework: isFramework, isTweak: isTweak, isEnabled: isEnabled))
-            }
-            _tweakItems = State(initialValue: tmpTweakItems)
+            _tweakItems = State(initialValue: try Self.loadItems(baseUrl: baseUrl))
         } catch {
             NSLog("[LC] failed to load tweaks \(error.localizedDescription)")
             _errorShow = State(initialValue: true)
             _errorInfo = State(initialValue: error.localizedDescription)
             _tweakItems = State(initialValue: [])
+        }
+    }
+
+    static func loadItems(baseUrl: URL) throws -> [LCTweakItem] {
+        var tmpTweakItems : [LCTweakItem] = []
+        let fm = FileManager()
+        let files = try fm.contentsOfDirectory(atPath: baseUrl.path)
+        for fileName in files {
+            let fileUrl = baseUrl.appendingPathComponent(fileName)
+            var isFolder : ObjCBool = false
+            fm.fileExists(atPath: fileUrl.path, isDirectory: &isFolder)
+            let isEnabled = !fileName.hasSuffix(LCTweakItem.disabledSuffix)
+            let baseName = isEnabled ? fileName : String(fileName.dropLast(LCTweakItem.disabledSuffix.count))
+            let isFramework = isFolder.boolValue && baseName.hasSuffix(".framework")
+            let isTweak = !isFolder.boolValue && baseName.hasSuffix(".dylib")
+            tmpTweakItems.append(LCTweakItem(fileUrl: fileUrl, isFolder: isFolder.boolValue, isFramework: isFramework, isTweak: isTweak, isEnabled: isEnabled))
+        }
+        return tmpTweakItems
+    }
+
+    func reloadTweakItems() {
+        do {
+            tweakItems = try Self.loadItems(baseUrl: baseUrl)
+        } catch {
+            errorInfo = error.localizedDescription
+            errorShow = true
         }
     }
 
@@ -167,7 +184,19 @@ struct LCTweakFolderView : View {
                         } label: {
                             Label("lc.tweakView.importTweak".loc, systemImage: "square.and.arrow.down")
                         }
-                        
+
+                        Button {
+                            choosingIPA = true
+                        } label: {
+                            Label("lc.tweakView.extractFromIPA".loc, systemImage: "archivebox")
+                        }
+
+                        Button {
+                            extractSession = LCTweakExtractSession(source: .installedApp, destination: baseUrl)
+                        } label: {
+                            Label("lc.tweakView.extractFromInstalledApp".loc, systemImage: "iphone")
+                        }
+
                         Button {
                             Task { await createNewFolder() }
                         } label: {
@@ -217,6 +246,22 @@ struct LCTweakFolderView : View {
         }, onDismiss: {
             choosingTweak = false
         })
+        .betterFileImporter(isPresented: $choosingIPA, types: [.ipa, .tipa], multiple: false, callback: { fileUrls in
+            if let fileUrl = fileUrls.first {
+                // Wait for the document picker to finish dismissing before
+                // presenting the extraction sheet.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                    extractSession = LCTweakExtractSession(source: .ipa(fileUrl), destination: baseUrl)
+                }
+            }
+        }, onDismiss: {
+            choosingIPA = false
+        })
+        .sheet(item: $extractSession) { session in
+            LCTweakExtractView(session: session) {
+                reloadTweakItems()
+            }
+        }
     }
     
     func setTweakEnabled(tweakItem: LCTweakItem, enabled: Bool) {

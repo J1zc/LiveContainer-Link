@@ -31,13 +31,23 @@ class SearchContext: ObservableObject {
 }
 
 /// Cell frames in the app grid coordinate space, used to work out which
-/// slot a dragged icon is hovering over while rearranging.
+/// slot a dragged icon is hovering over while rearranging. Keyed by
+/// "slot-<index>" so empty slots report frames too.
 private struct LCAppGridCellFramePreferenceKey: PreferenceKey {
     static var defaultValue: [String: CGRect] = [:]
 
     static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
         value.merge(nextValue()) { _, new in new }
     }
+}
+
+/// One fixed grid slot in the free-placement layout; `app` is nil for an
+/// empty slot. Identity follows the app so a dropped icon animates to
+/// its new slot instead of swapping contents in place.
+private struct LCAppGridSlot: Identifiable {
+    let index: Int
+    let app: LCAppModel?
+    let id: String
 }
 
 struct AppReplaceOption : Hashable {
@@ -85,14 +95,20 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     
     @State private var customSortViewPresent = false
 
-    // Rearrange (edit home screen) mode: entered from an icon's long-press
-    // menu, icons wiggle and can be dragged between grid slots. The result
-    // is written to the existing custom sort order and sorting switches to
-    // custom, same data the custom sort sheet edits.
+    // Rearrange (edit home screen) mode: entered by long-pressing blank
+    // space on the home screen, icons wiggle and can be dropped on any
+    // fixed grid slot, leaving empty slots behind (free placement, no
+    // compaction or shifting of other icons). Slots persist inside the
+    // existing custom sort order, where an empty-string entry is an
+    // empty slot: sortByCustomOrder already skips entries matching no
+    // app, so other sort modes show the compacted order and switching
+    // back to custom restores the layout with its empty slots.
     @State private var isRearranging = false
-    @State private var rearrangeOrder: [LCAppModel] = []
-    @State private var draggingAppKey: String?
+    @State private var rearrangeSlots: [LCAppModel?] = []
+    @State private var rearrangeDirty = false
+    @State private var draggingSlotIndex: Int?
     @State private var dragLocation: CGPoint?
+    @State private var dragTargetSlotIndex: Int?
     @State private var gridCellFrames: [String: CGRect] = [:]
     
     @EnvironmentObject private var sharedModel : SharedModel
@@ -114,7 +130,11 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     
     @State private var isViewAppeared = false
     
-    @ObservedObject var searchContext: SearchContext = SearchContext()
+    // StateObject, not ObservedObject: the tab view recreates this view
+    // whenever shared state publishes, and an inline ObservedObject would
+    // be replaced by a fresh context (new query, desynced search
+    // presentation) on every recreation.
+    @StateObject var searchContext = SearchContext()
     var sortedApps: [LCAppModel] {
         return sharedAppSortManager.sortedApps
     }
@@ -171,8 +191,65 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         return FileManager.default.fileExists(atPath: url.path)
     }
 
-    private func gridCellKey(for app: LCAppModel) -> String {
-        app.appInfo.relativeBundlePath ?? app.displayName
+    private func makeSlots(_ slots: [LCAppModel?]) -> [LCAppGridSlot] {
+        slots.enumerated().map { index, app in
+            LCAppGridSlot(
+                index: index,
+                app: app,
+                id: app.map { "app-\(ObjectIdentifier($0))" } ?? "empty-\(index)"
+            )
+        }
+    }
+
+    /// Free-placement slots derived from the custom sort order, or nil
+    /// when free placement is not in effect (another sort mode, an
+    /// active search, or no empty slot was ever saved) and the compact
+    /// grid should show instead. Hidden apps never take part: their ids
+    /// in the custom sort order are skipped here and their own section
+    /// below stays compact.
+    private var customLayoutSlots: [LCAppModel?]? {
+        let manager = sharedAppSortManager
+        guard manager.appSortType == .custom,
+              searchContext.query.isEmpty,
+              searchContext.debouncedQuery.isEmpty,
+              manager.customSortOrder.contains("") else {
+            return nil
+        }
+        var visibleById: [String: LCAppModel] = [:]
+        for app in filteredApps {
+            if let id = manager.getUniqueIdentifier(for: app) {
+                visibleById[id] = app
+            }
+        }
+        var slots: [LCAppModel?] = []
+        var placedIds = Set<String>()
+        for entry in manager.customSortOrder {
+            if entry.isEmpty {
+                slots.append(nil)
+            } else if let app = visibleById[entry], !placedIds.contains(entry) {
+                placedIds.insert(entry)
+                slots.append(app)
+            }
+            // Entries for hidden or uninstalled apps take no slot.
+        }
+        // Apps missing from the saved layout (new installs) land in the
+        // first empty slot, or at the end when there is none. This is
+        // computed on every render, so it is stable, and entering edit
+        // mode materializes it into the saved layout.
+        var unplaced = filteredApps.filter { app in
+            guard let id = manager.getUniqueIdentifier(for: app) else {
+                return true
+            }
+            return !placedIds.contains(id)
+        }
+        for index in slots.indices where slots[index] == nil && !unplaced.isEmpty {
+            slots[index] = unplaced.removeFirst()
+        }
+        slots.append(contentsOf: unplaced.map { Optional($0) })
+        while let last = slots.last, last == nil {
+            slots.removeLast()
+        }
+        return slots
     }
 
     private func gridCell(for app: LCAppModel) -> some View {
@@ -189,120 +266,268 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             onUninstallRequest: { app in
                 uninstallTarget = app
                 uninstallConfirmPresented = true
-            },
-            onRearrangeRequest: {
-                beginRearranging()
             }
         )
     }
 
-    private func rearrangeGridCell(for app: LCAppModel, index: Int) -> some View {
-        let key = gridCellKey(for: app)
-        let isDragging = draggingAppKey == key
+    @ViewBuilder
+    private func normalSlotCell(slot: LCAppGridSlot) -> some View {
+        if let app = slot.app {
+            gridCell(for: app)
+        } else {
+            emptySlotCell(editing: false)
+        }
+    }
+
+    /// An empty slot keeps the exact height of an icon cell (icon +
+    /// spacing + two-line name) so rows stay aligned. In edit mode it
+    /// shows a dashed placeholder as a drop target; outside edit mode
+    /// it is invisible blank space that still long-presses into edit
+    /// mode like any other blank area.
+    private func emptySlotCell(editing: Bool) -> some View {
+        VStack(spacing: 6) {
+            RoundedRectangle(cornerRadius: gridIconSize * 0.2667)
+                .strokeBorder(
+                    Color.secondary.opacity(editing ? 0.35 : 0),
+                    style: StrokeStyle(lineWidth: 1, dash: [4, 3])
+                )
+                .background(
+                    RoundedRectangle(cornerRadius: gridIconSize * 0.2667)
+                        .fill(Color.secondary.opacity(editing ? 0.08 : 0))
+                )
+                .frame(width: gridIconSize, height: gridIconSize)
+            Color.clear
+                .frame(height: 30)
+        }
+        .frame(maxWidth: .infinity)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if isRearranging {
+                endRearranging()
+            }
+        }
+        .onLongPressGesture(minimumDuration: 0.45, maximumDistance: 12) {
+            if !isRearranging {
+                beginRearranging()
+            }
+        }
+    }
+
+    /// Blank-area behavior, home-screen style: long-press enters edit
+    /// mode, tap while editing leaves it. Applied to the grid's
+    /// background (the gaps between icons) and the blank area below
+    /// the grid; icon cells cover their own frames, so their tap and
+    /// context menu are unaffected. Movement cancels both gestures,
+    /// so scrolling still wins over a moving finger.
+    private func blankArea<Content: View>(_ content: Content) -> some View {
+        content
+            .contentShape(Rectangle())
+            .onTapGesture {
+                if isRearranging {
+                    endRearranging()
+                }
+            }
+            .onLongPressGesture(minimumDuration: 0.45, maximumDistance: 12) {
+                if !isRearranging {
+                    beginRearranging()
+                }
+            }
+    }
+
+    private func rearrangeSlotCell(slot: LCAppGridSlot) -> some View {
+        let isDragging = draggingSlotIndex == slot.index
         var offset = CGSize.zero
-        if isDragging, let dragLocation, let frame = gridCellFrames[key] {
+        if isDragging, let dragLocation, let frame = gridCellFrames["slot-\(slot.index)"] {
             offset = CGSize(
                 width: dragLocation.x - frame.midX,
                 height: dragLocation.y - frame.midY
             )
         }
-        return LCAppGridCell(
-            model: app,
-            delegate: self,
-            darkModeIcon: darkModeIcon,
-            onCustomBackground: hasCustomBackground,
-            iconSize: gridIconSize,
-            onError: { message in
-                errorInfo = message
-                errorShow = true
-            },
-            onUninstallRequest: { app in
-                uninstallTarget = app
-                uninstallConfirmPresented = true
-            },
-            isEditing: true,
-            isDragging: isDragging,
-            dragOffset: offset,
-            wigglePhase: index % 2 == 0,
-            onDragChanged: { location in
-                updateDrag(app: app, location: location)
-            },
-            onDragEnded: {
-                endDrag()
+        return Group {
+            if let app = slot.app {
+                LCAppGridCell(
+                    model: app,
+                    delegate: self,
+                    darkModeIcon: darkModeIcon,
+                    onCustomBackground: hasCustomBackground,
+                    iconSize: gridIconSize,
+                    onError: { message in
+                        errorInfo = message
+                        errorShow = true
+                    },
+                    onUninstallRequest: { app in
+                        uninstallTarget = app
+                        uninstallConfirmPresented = true
+                    },
+                    isEditing: true,
+                    isDragging: isDragging,
+                    dragOffset: offset,
+                    wigglePhase: slot.index % 2 == 0,
+                    onDragChanged: { location in
+                        updateDrag(slotIndex: slot.index, location: location)
+                    },
+                    onDragEnded: {
+                        endDrag()
+                    }
+                )
+            } else {
+                emptySlotCell(editing: true)
             }
+        }
+        .background(
+            RoundedRectangle(cornerRadius: 12)
+                .inset(by: -4)
+                .fill(Color.accentColor.opacity(
+                    dragTargetSlotIndex == slot.index && draggingSlotIndex != slot.index ? 0.18 : 0
+                ))
         )
         .background(
             GeometryReader { proxy in
                 Color.clear.preference(
                     key: LCAppGridCellFramePreferenceKey.self,
-                    value: [key: proxy.frame(in: .named(LCAppGridCoordinateSpace.name))]
+                    value: ["slot-\(slot.index)": proxy.frame(in: .named(LCAppGridCoordinateSpace.name))]
                 )
             }
         )
+        .zIndex(isDragging ? 1 : 0)
+    }
+
+    /// Extra empty slots shown below the layout in edit mode so icons
+    /// can be dropped past the current end, leaving empty rows behind.
+    /// One phone row; iPad columns are adaptive, so show more.
+    private var editExtraSlotCount: Int {
+        SharedModel.isPhone ? 4 : 8
+    }
+
+    private var renderedRearrangeSlots: [LCAppModel?] {
+        rearrangeSlots + Array(repeating: nil, count: editExtraSlotCount)
     }
 
     private func beginRearranging() {
-        rearrangeOrder = filteredApps
-        draggingAppKey = nil
+        // Searching shows the compact filtered grid and never enters
+        // edit mode; the hidden section does not take part either.
+        guard !isRearranging,
+              searchContext.query.isEmpty,
+              searchContext.debouncedQuery.isEmpty,
+              !filteredApps.isEmpty else {
+            return
+        }
+        // From a free layout, edit its slots; from any other sort mode,
+        // snapshot the order on screen. Nothing is saved (and the sort
+        // mode does not switch to custom) until an icon actually moves.
+        rearrangeSlots = customLayoutSlots ?? filteredApps.map { Optional($0) }
+        rearrangeDirty = false
+        draggingSlotIndex = nil
         dragLocation = nil
+        dragTargetSlotIndex = nil
         withAnimation(.easeInOut(duration: 0.2)) {
             isRearranging = true
         }
     }
 
     private func endRearranging() {
-        saveRearrangeOrder()
-        draggingAppKey = nil
+        if rearrangeDirty {
+            saveRearrangeSlots()
+        }
+        rearrangeDirty = false
+        draggingSlotIndex = nil
         dragLocation = nil
+        dragTargetSlotIndex = nil
         withAnimation(.easeInOut(duration: 0.2)) {
             isRearranging = false
         }
     }
 
-    private func updateDrag(app: LCAppModel, location: CGPoint) {
-        let key = gridCellKey(for: app)
-        draggingAppKey = key
-        dragLocation = location
-
-        guard let fromIndex = rearrangeOrder.firstIndex(where: { gridCellKey(for: $0) == key }) else {
-            return
-        }
-        // Nearest slot center wins; other icons slide out of the way.
-        var targetIndex = fromIndex
-        var nearestDistance = CGFloat.greatestFiniteMagnitude
-        for (index, candidate) in rearrangeOrder.enumerated() {
-            guard let frame = gridCellFrames[gridCellKey(for: candidate)] else {
+    /// The slot under the finger: frames expanded by half the grid
+    /// spacing so the gaps belong to the nearest slot. Outside every
+    /// expanded frame there is no target and the icon snaps back.
+    private func targetSlotIndex(at location: CGPoint) -> Int? {
+        var bestIndex: Int?
+        var bestDistance = CGFloat.greatestFiniteMagnitude
+        for (key, frame) in gridCellFrames {
+            guard key.hasPrefix("slot-"), let index = Int(key.dropFirst(5)) else {
+                continue
+            }
+            guard frame.insetBy(dx: -10, dy: -10).contains(location) else {
                 continue
             }
             let dx = location.x - frame.midX
             let dy = location.y - frame.midY
             let distance = dx * dx + dy * dy
-            if distance < nearestDistance {
-                nearestDistance = distance
-                targetIndex = index
+            if distance < bestDistance {
+                bestDistance = distance
+                bestIndex = index
             }
         }
-        if targetIndex != fromIndex {
-            withAnimation(.easeInOut(duration: 0.2)) {
-                let moved = rearrangeOrder.remove(at: fromIndex)
-                rearrangeOrder.insert(moved, at: targetIndex)
-            }
+        return bestIndex
+    }
+
+    private func updateDrag(slotIndex: Int, location: CGPoint) {
+        // The cell's high-priority drag gesture wins over the scroll
+        // view's pan when the touch starts on an icon, so dragging an
+        // icon never scrolls; scrolling still works from empty slots
+        // and blank areas. Other icons do not move out of the way.
+        if draggingSlotIndex == nil {
+            draggingSlotIndex = slotIndex
         }
+        guard draggingSlotIndex == slotIndex else {
+            return
+        }
+        dragLocation = location
+        dragTargetSlotIndex = targetSlotIndex(at: location)
     }
 
     private func endDrag() {
-        draggingAppKey = nil
-        dragLocation = nil
-        saveRearrangeOrder()
+        defer {
+            draggingSlotIndex = nil
+            dragLocation = nil
+            dragTargetSlotIndex = nil
+        }
+        guard let source = draggingSlotIndex,
+              let target = dragTargetSlotIndex,
+              target != source,
+              rearrangeSlots.indices.contains(source),
+              rearrangeSlots[source] != nil,
+              // Frames can briefly outlive a layout that just shrank.
+              target < renderedRearrangeSlots.count else {
+            return
+        }
+        // Drop on an empty slot: the icon moves there and its old slot
+        // stays empty. Drop on another icon: the two swap. Nothing
+        // else shifts or compacts. Dropping on an extra slot past the
+        // end extends the layout, keeping the gap before it.
+        var slots = renderedRearrangeSlots
+        slots.swapAt(source, target)
+        while let last = slots.last, last == nil {
+            slots.removeLast()
+        }
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+            rearrangeSlots = slots
+        }
+        rearrangeDirty = true
+        saveRearrangeSlots()
     }
 
-    private func saveRearrangeOrder() {
+    private func saveRearrangeSlots() {
         let manager = sharedAppSortManager
-        let draggedIds = rearrangeOrder.compactMap { manager.getUniqueIdentifier(for: $0) }
-        // Keep ids that were not on screen (hidden apps, search-filtered
-        // apps) in their previous relative order after the dragged ones.
-        let remainingIds = manager.customSortOrder.filter { !draggedIds.contains($0) }
-        manager.customSortOrder = draggedIds + remainingIds
+        var slots = rearrangeSlots
+        while let last = slots.last, last == nil {
+            slots.removeLast()
+        }
+        // Empty slots persist as empty-string entries. An app without a
+        // unique identifier also lands here as an empty entry and is
+        // then refilled into the first empty slot on the next render,
+        // same as a new install.
+        let slotIds: [String] = slots.map { slot in
+            slot.flatMap { manager.getUniqueIdentifier(for: $0) } ?? ""
+        }
+        let placedIds = Set(slotIds.filter { !$0.isEmpty })
+        // Keep ids that were not on screen (hidden apps) in their
+        // previous relative order after the slots.
+        let remainingIds = manager.customSortOrder.filter {
+            !$0.isEmpty && !placedIds.contains($0)
+        }
+        manager.customSortOrder = slotIds + remainingIds
         if manager.appSortType != .custom {
             manager.appSortType = .custom
         }
@@ -337,13 +562,13 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     
     var body: some View {
         NavigationView {
-            ZStack {
-                LCHomeBackgroundView(
-                    fileName: homeBackgroundFileName,
-                    blur: homeBackgroundBlur,
-                    dim: homeBackgroundDim
-                )
-
+            // The ScrollView is the navigation view's root content (the
+            // wallpaper hangs off it as a background below), not a child
+            // of a ZStack: with a container in between, the navigation
+            // bar cannot reliably track this scroll view, so the large
+            // title and the search drawer stop following the scroll
+            // offset (search surfacing on swipe-up, cancel not
+            // collapsing it).
                 ScrollView {
                     NavigationLink(
                         destination: navigateTo,
@@ -355,19 +580,29 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
 
                     if isRearranging {
                         LazyVGrid(columns: gridColumns, spacing: 20) {
-                            ForEach(rearrangeOrder, id: \.self) { app in
-                                rearrangeGridCell(
-                                    for: app,
-                                    index: rearrangeOrder.firstIndex(where: { $0 === app }) ?? 0
-                                )
+                            ForEach(makeSlots(renderedRearrangeSlots)) { slot in
+                                rearrangeSlotCell(slot: slot)
                             }
                         }
                         .padding(.horizontal, 20)
                         .padding(.top, 12)
+                        .background(blankArea(Color.clear))
                         .coordinateSpace(name: LCAppGridCoordinateSpace.name)
                         .onPreferenceChange(LCAppGridCellFramePreferenceKey.self) { frames in
                             gridCellFrames = frames
                         }
+                    } else if let slots = customLayoutSlots {
+                        // Free placement in effect: empty slots stay
+                        // empty instead of icons compacting forward.
+                        LazyVGrid(columns: gridColumns, spacing: 20) {
+                            ForEach(makeSlots(slots)) { slot in
+                                normalSlotCell(slot: slot)
+                            }
+                        }
+                        .padding(.horizontal, 20)
+                        .padding(.top, 12)
+                        .background(blankArea(Color.clear))
+                        .animation(searchContext.isTyping ? nil : .easeInOut, value: filteredApps)
                     } else {
                         LazyVGrid(columns: gridColumns, spacing: 20) {
                             ForEach(filteredApps, id: \.self) { app in
@@ -377,6 +612,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                         }
                         .padding(.horizontal, 20)
                         .padding(.top, 12)
+                        .background(blankArea(Color.clear))
                         .animation(searchContext.isTyping ? nil : .easeInOut, value: filteredApps)
                     }
 
@@ -431,6 +667,20 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                                 Task { await authenticateUser() }
                             }
                     }.animation(searchContext.isTyping ? nil : .easeInOut, value: LCUtils.appGroupUserDefault.bool(forKey: "LCStrictHiding"))
+                    // The hidden section does not take part in free
+                    // placement; freeze it while editing so a drag
+                    // ending over it cannot launch or open a menu.
+                    .allowsHitTesting(!isRearranging)
+
+                    // Blank area below the grid: long-press enters edit
+                    // mode, tap while editing leaves it. This is the
+                    // reliable blank target when icons fill the grid
+                    // and only thin gaps remain between them.
+                    blankArea(
+                        Color.clear
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 72)
+                    )
 
                     if sharedModel.multiLCStatus == 2 {
                         Text("lc.appList.manageInPrimaryTip".loc)
@@ -441,11 +691,19 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
 
                 }
                 .softTopScrollEdge()
+            .background {
+                LCHomeBackgroundView(
+                    fileName: homeBackgroundFileName,
+                    blur: homeBackgroundBlur,
+                    dim: homeBackgroundDim
+                )
             }
-            // Searchable must live on the content inside the navigation
-            // view (not on the NavigationView itself) with the automatic
-            // drawer placement, otherwise the search bar never hides
-            // again when scrolling up.
+            // Searchable goes on the scroll view itself, with the drawer
+            // placement pinned explicitly: the default automatic
+            // placement moves search to the bottom toolbar on iOS 26+,
+            // while the drawer with automatic display mode is the
+            // classic behaviour (hidden under the large title, pull
+            // down to reveal, swipe up / cancel to collapse).
             .searchable(
                 text: $searchContext.query,
                 placement: .navigationBarDrawer(displayMode: .automatic)
@@ -458,8 +716,18 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     onAppear()
                 }
             }
-            
+            .onChange(of: searchContext.query) { query in
+                // Searching always shows the compact filtered grid.
+                if !query.isEmpty && isRearranging {
+                    endRearranging()
+                }
+            }
+
             .navigationTitle("lc.appList.myApps".loc)
+            // Explicit large title: the search drawer hides under it.
+            // Left automatic, the title can resolve inline, and an
+            // inline title gives the drawer nothing to collapse into.
+            .navigationBarTitleDisplayMode(.large)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     if sharedModel.multiLCStatus != 2 {

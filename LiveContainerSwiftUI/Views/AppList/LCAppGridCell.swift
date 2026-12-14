@@ -40,8 +40,9 @@ struct LCAppGridCell: View {
     let iconSize: CGFloat
     let onError: (String) -> Void
     let onUninstallRequest: (LCAppModel) -> Void
-    var onRearrangeRequest: (() -> Void)? = nil
-    // Edit (rearrange) mode state, driven by the app list.
+    // Edit (rearrange) mode state, driven by the app list. Edit mode is
+    // entered by long-pressing blank space on the home screen, not from
+    // this menu.
     var isEditing: Bool = false
     var isDragging: Bool = false
     var dragOffset: CGSize = .zero
@@ -135,9 +136,11 @@ struct LCAppGridCell: View {
                     contextMenuContent
                 } preview: {
                     // Only the icon itself grows on long press: no name,
-                    // no translucent card behind it.
+                    // no translucent card behind it. 1.25x matches the
+                    // home screen's modest lift (60pt icon -> 75pt);
+                    // 1.8x dwarfed the menu.
                     IconImageView(icon: icon)
-                        .frame(width: iconSize * 1.8, height: iconSize * 1.8)
+                        .frame(width: iconSize * 1.25, height: iconSize * 1.25)
                         .background(Color.clear)
                 }
         } else {
@@ -216,14 +219,6 @@ struct LCAppGridCell: View {
                 openSettings()
             } label: {
                 Label("lc.tabView.settings".loc, systemImage: "gear")
-            }
-
-            if let onRearrangeRequest {
-                Button {
-                    onRearrangeRequest()
-                } label: {
-                    Label("lc.appList.rearrange".loc, systemImage: "arrow.up.and.down.and.arrow.left.and.right")
-                }
             }
 
             if !model.uiIsShared {

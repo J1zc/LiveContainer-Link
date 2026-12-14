@@ -29,6 +29,13 @@ struct AltStoreSourceApp: Identifiable, Hashable {
     let description: String?
     let iconURL: URL?
     let tintColor: Color?
+    /// App-level website when the source provides one. The AltStore
+    /// format only defines `website` on the source itself, but some
+    /// sources add it per app; nil when absent.
+    let website: URL?
+    /// App-level size some sources provide alongside the legacy
+    /// single-version fields; version entries carry their own size.
+    let size: Int64?
     let screenshots: [URL]
     let versions: [AltStoreSourceAppVersion]
     let latestVersion: AltStoreSourceAppVersion?
@@ -73,7 +80,10 @@ private struct AltStoreSourceAppResponse: Decodable {
     let localizedDescription: String?
     let iconURL: String?
     let tintColor: String?
-    let screenshotURLs: [String]?
+    let website: String?
+    let size: Int64?
+    let screenshotURLs: FlexibleScreenshotURLs?
+    let screenshots: FlexibleScreenshotURLs?
     let versions: [AltStoreSourceAppVersionResponse]?
     
     enum CodingKeys: String, CodingKey {
@@ -89,8 +99,58 @@ private struct AltStoreSourceAppResponse: Decodable {
         case localizedDescription
         case iconURL
         case tintColor
+        case website
+        case size
         case screenshotURLs
+        case screenshots
         case versions
+    }
+}
+
+/// `screenshotURLs` shows up in several shapes across sources: an array
+/// of URL strings, an array of objects carrying the URL under
+/// `imageURL`/`url`, or an object grouping those arrays by device
+/// (`iphone`/`ipad`). Anything unrecognized decodes as empty instead of
+/// failing the whole source.
+private struct FlexibleScreenshotURLs: Decodable {
+    let values: [String]
+
+    private struct Entry: Decodable {
+        let value: String?
+
+        private enum CodingKeys: String, CodingKey {
+            case imageURL
+            case url
+        }
+
+        init(from decoder: Decoder) throws {
+            if let single = try? decoder.singleValueContainer(),
+               let string = try? single.decode(String.self) {
+                value = string
+                return
+            }
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            value = try container.decodeIfPresent(String.self, forKey: .imageURL)
+                ?? container.decodeIfPresent(String.self, forKey: .url)
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        if let entries = try? [Entry](from: decoder) {
+            values = entries.compactMap { $0.value }
+            return
+        }
+        if let grouped = try? [String: [Entry]](from: decoder) {
+            var collected: [String] = []
+            for key in ["iphone", "ipad"] {
+                if let entries = grouped.first(where: { $0.key.lowercased() == key })?.value {
+                    collected.append(contentsOf: entries.compactMap { $0.value })
+                }
+            }
+            values = collected
+            return
+        }
+        values = []
     }
 }
 
@@ -385,7 +445,9 @@ enum AltStoreSourceLoader {
             description: response.localizedDescription ?? response.versionDescription,
             iconURL: url(for: response.iconURL, baseURL: baseURL),
             tintColor: color(from: response.tintColor ?? fallbackTint),
-            screenshots: (response.screenshotURLs ?? []).compactMap { url(for: $0, baseURL: baseURL) },
+            website: url(for: response.website, baseURL: baseURL),
+            size: response.size,
+            screenshots: ((response.screenshotURLs ?? response.screenshots)?.values ?? []).compactMap { url(for: $0, baseURL: baseURL) },
             versions: versions,
             latestVersion: latest,
             isBeta: response.beta ?? false
@@ -507,8 +569,11 @@ struct LCSourcesView: View {
     @StateObject private var viewModel = AltStoreSourcesViewModel()
     @State private var errorMessage: String?
     @State private var sourcePendingRemoval: AltStoreSourcesViewModel.SourceItem?
-    @ObservedObject public var searchContext: SearchContext = SearchContext()
+    // StateObject, not ObservedObject, so recreating this view does not
+    // swap in a fresh search context mid-presentation (see app list).
+    @StateObject var searchContext = SearchContext()
     @State private var expandedSources: Set<URL> = []
+    @State private var selectedAppDetail: SourceAppDetailSelection?
     @State private var isManagingSources = false
     
     @EnvironmentObject private var sharedModel : SharedModel
@@ -539,7 +604,14 @@ struct LCSourcesView: View {
                                             .font(.caption)
                                             .foregroundStyle(.secondary)
                                             .padding(.leading, 4)
-                                        LCSourceAppBanner(app: entry.app, source: entry.source, installAction: install(app:))
+                                        LCSourceAppBanner(
+                                            app: entry.app,
+                                            source: entry.source,
+                                            installAction: install(app:),
+                                            onSelect: {
+                                                selectedAppDetail = SourceAppDetailSelection(app: entry.app, source: entry.source)
+                                            }
+                                        )
                                     }
                                     .padding(.horizontal)
                                 }
@@ -560,6 +632,9 @@ struct LCSourcesView: View {
                                         isExpanded: expandedSources.contains(item.id),
                                         onRefresh: { Task { await viewModel.refreshSource(item) } },
                                         onInstall: install(app:),
+                                        onSelect: { app, source in
+                                            selectedAppDetail = SourceAppDetailSelection(app: app, source: source)
+                                        },
                                         onRemove: { sourcePendingRemoval = item },
                                         toggleExpanded: { toggleExpansion(for: item.id) }
                                     )
@@ -575,16 +650,41 @@ struct LCSourcesView: View {
                         }
                     }
                     .softTopScrollEdge()
+                    // Searchable on the scroll view itself (not the
+                    // surrounding Group), drawer placement pinned so
+                    // iOS 26+ does not move search to the bottom
+                    // toolbar; automatic display mode hides it under
+                    // the large title until pulled down. The empty
+                    // state has no scroll view and needs no search.
+                    .searchable(
+                        text: $searchContext.query,
+                        placement: .navigationBarDrawer(displayMode: .automatic)
+                    )
                 }
             }
-            // Automatic drawer placement inside the navigation view so the
-            // search bar hides again when scrolling up (the previous
-            // .always placement pinned it open).
-            .searchable(
-                text: $searchContext.query,
-                placement: .navigationBarDrawer(displayMode: .automatic)
+            .background(
+                NavigationLink(
+                    isActive: Binding<Bool>(
+                        get: { selectedAppDetail != nil },
+                        set: { if !$0 { selectedAppDetail = nil } }
+                    )
+                ) {
+                    if let selectedAppDetail {
+                        LCSourceAppDetailView(
+                            app: selectedAppDetail.app,
+                            source: selectedAppDetail.source,
+                            onInstallURL: install(url:)
+                        )
+                    }
+                } label: {
+                    EmptyView()
+                }
+                .hidden()
             )
             .navigationTitle("lc.tabView.sources".loc)
+            // Explicit large title for the search drawer to hide under
+            // (see app list).
+            .navigationBarTitleDisplayMode(.large)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     if viewModel.isRefreshingAll {
@@ -691,6 +791,11 @@ struct LCSourcesView: View {
         }
     }
     
+    private struct SourceAppDetailSelection {
+        let app: AltStoreSourceApp
+        let source: AltStoreSource
+    }
+
     private struct FlatSourceApp: Identifiable {
         let app: AltStoreSourceApp
         let source: AltStoreSource
@@ -797,14 +902,19 @@ struct LCSourcesView: View {
             errorMessage = "lc.sources.error.missingDownload".loc
             return
         }
+        install(url: downloadURL)
+    }
+
+    /// Shared install entry point: the row button installs the latest
+    /// version, the detail page can install any listed version.
+    @MainActor
+    private func install(url downloadURL: URL) {
         withAnimation {
             DataManager.shared.model.selectedTab = .apps
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
             NotificationCenter.default.post(name: NSNotification.InstallAppNotification, object: ["url": downloadURL])
         }
-
-
     }
     
     private func toggleExpansion(for id: URL) {
@@ -973,6 +1083,7 @@ private struct AltStoreSourceSectionView: View {
     let isExpanded: Bool
     let onRefresh: () -> Void
     let onInstall: (AltStoreSourceApp) -> Void
+    let onSelect: (AltStoreSourceApp, AltStoreSource) -> Void
     let onRemove: () -> Void
     let toggleExpanded: () -> Void
     
@@ -1035,7 +1146,12 @@ private struct AltStoreSourceSectionView: View {
             } else if let source = item.source, isExpanded || isFiltering {
                 VStack(spacing: 12) {
                     ForEach(filteredApps[0..<min(50, filteredApps.count)]) { app in
-                        LCSourceAppBanner(app: app, source: source, installAction: onInstall)
+                        LCSourceAppBanner(
+                            app: app,
+                            source: source,
+                            installAction: onInstall,
+                            onSelect: { onSelect(app, source) }
+                        )
                     }
                     if filteredApps.isEmpty {
                         if source.apps.isEmpty || isFiltering {
@@ -1063,6 +1179,7 @@ private struct LCSourceAppBanner: View {
     let app: AltStoreSourceApp
     let source: AltStoreSource
     let installAction: (AltStoreSourceApp) -> Void
+    let onSelect: () -> Void
     
     @AppStorage("dynamicColors") private var dynamicColors = true
     @Environment(\.colorScheme) var colorScheme
@@ -1112,6 +1229,7 @@ private struct LCSourceAppBanner: View {
                     HStack(spacing: 6) {
                         Text(app.name)
                             .font(.system(size: 16)).bold()
+                            .lineLimit(1)
                         if app.isBeta {
                             Text("lc.sources.badge.beta".loc.uppercased())
                                 .font(.system(size: 9, weight: .heavy))
@@ -1133,8 +1251,11 @@ private struct LCSourceAppBanner: View {
                     }
                 }
             }
-            .allowsHitTesting(false)
-            Spacer()
+            // The leading area opens the detail page; the install button
+            // stays outside this tap target so it keeps installing.
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .onTapGesture { onSelect() }
             Button {
                 installAction(app)
             } label: {
@@ -1164,7 +1285,7 @@ private struct LCSourceAppBanner: View {
     }
 }
 
-private struct SourceIconView: View {
+struct SourceIconView: View {
     let url: URL?
     
     var body: some View {
