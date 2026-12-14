@@ -436,6 +436,8 @@ enum AltStoreSourceLoader {
         
         let versions = buildVersions(from: response, baseURL: baseURL)
         let latest = versions.first ?? buildLegacyVersion(from: response, baseURL: baseURL)
+        let screenshotStrings: [String] = (response.screenshotURLs ?? response.screenshots)?.values ?? []
+        let screenshots: [URL] = screenshotStrings.compactMap { url(for: $0, baseURL: baseURL) }
         
         return AltStoreSourceApp(
             name: name,
@@ -447,7 +449,7 @@ enum AltStoreSourceLoader {
             tintColor: color(from: response.tintColor ?? fallbackTint),
             website: url(for: response.website, baseURL: baseURL),
             size: response.size,
-            screenshots: ((response.screenshotURLs ?? response.screenshots)?.values ?? []).compactMap { url(for: $0, baseURL: baseURL) },
+            screenshots: screenshots,
             versions: versions,
             latestVersion: latest,
             isBeta: response.beta ?? false

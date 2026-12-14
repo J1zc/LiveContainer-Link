@@ -400,7 +400,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     }
 
     private var renderedRearrangeSlots: [LCAppModel?] {
-        rearrangeSlots + Array(repeating: nil, count: editExtraSlotCount)
+        rearrangeSlots + Array<LCAppModel?>(repeating: nil, count: editExtraSlotCount)
     }
 
     private func beginRearranging() {

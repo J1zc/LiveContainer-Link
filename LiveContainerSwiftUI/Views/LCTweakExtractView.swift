@@ -597,6 +597,7 @@ private struct LCTweakCandidateSelectionView: View {
         }
     }
 
+    @MainActor
     private func performImport(policy: LCTweakConflictPolicy) async {
         isImporting = true
         defer { isImporting = false }

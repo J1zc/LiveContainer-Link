@@ -168,7 +168,7 @@ struct LCSourceAppDetailView: View {
                 Text(verbatim: "GitHub")
                     .lineLimit(1)
             }
-            .font(.headline).bold()
+            .font(.headline.bold())
             .foregroundStyle(primaryColor)
             .padding(.horizontal, 16)
             .padding(.vertical, 7)
