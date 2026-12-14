@@ -23,7 +23,7 @@ struct LCSourceAppDetailView: View {
         onInstall(PendingInstall(
             name: app.name,
             iconURL: app.iconURL,
-            bundleId: app.bundleIdentifier,
+            bundleId: app.githubRepository == nil ? app.bundleIdentifier : nil,
             phase: .downloading,
             downloadURL: version.downloadURL
         ))
@@ -34,9 +34,12 @@ struct LCSourceAppDetailView: View {
     @State private var selectedScreenshotIndex = 0
     @State private var isScreenshotPreviewPresented = false
 
-    private var primaryColor: Color {
-        guard dynamicColors else { return Color("FontColor") }
-        return app.tintColor ?? source.tintColor ?? Color("FontColor")
+    /// Source-provided tint, only while dynamic colors are on. Nil
+    /// when off or undeclared: buttons then use native iOS colors
+    /// instead of the old fixed-blue FontColor fallback.
+    private var primaryColor: Color? {
+        guard dynamicColors else { return nil }
+        return app.tintColor ?? source.tintColor
     }
 
     private var latestVersion: AltStoreSourceAppVersion? {
@@ -87,6 +90,13 @@ struct LCSourceAppDetailView: View {
                 if !app.versions.isEmpty {
                     Divider()
                     versionHistorySection
+                }
+                if let repository = app.githubRepository {
+                    Divider()
+                    LCGitHubREADMEView(
+                        repository: repository,
+                        defaultBranch: app.githubDefaultBranch
+                    )
                 }
             }
             .padding()
@@ -169,11 +179,11 @@ struct LCSourceAppDetailView: View {
             } label: {
                 Text(actionTitle)
                     .font(.headline).bold()
-                    .foregroundColor(.white)
+                    .foregroundColor(primaryColor == nil ? .accentColor : .white)
                     .lineLimit(1)
                     .padding(.horizontal, 20)
                     .padding(.vertical, 7)
-                    .background(Capsule().fill(primaryColor))
+                    .background(Capsule().fill(primaryColor ?? Color(uiColor: .tertiarySystemFill)))
             }
             .buttonStyle(BasicButtonStyle())
         } else {
@@ -197,7 +207,7 @@ struct LCSourceAppDetailView: View {
                     .lineLimit(1)
             }
             .font(.headline.bold())
-            .foregroundStyle(primaryColor)
+            .foregroundStyle(primaryColor ?? .accentColor)
             .padding(.horizontal, 16)
             .padding(.vertical, 7)
             .background(Capsule().fill(Color(uiColor: .quaternarySystemFill)))
@@ -233,7 +243,11 @@ struct LCSourceAppDetailView: View {
             ))
         }
         rows.append(("lc.sources.detail.source".loc, source.name))
-        rows.append(("lc.sources.detail.bundleIdentifier".loc, app.bundleIdentifier))
+        if let repository = app.githubRepository {
+            rows.append(("lc.sources.detail.repository".loc, repository))
+        } else {
+            rows.append(("lc.sources.detail.bundleIdentifier".loc, app.bundleIdentifier))
+        }
         return rows
     }
 
@@ -409,11 +423,11 @@ struct LCSourceAppDetailView: View {
                     } label: {
                         Text("lc.common.install".loc)
                             .font(.subheadline).bold()
-                            .foregroundColor(.white)
+                            .foregroundColor(primaryColor == nil ? .accentColor : .white)
                             .lineLimit(1)
                             .padding(.horizontal, 14)
                             .padding(.vertical, 5)
-                            .background(Capsule().fill(primaryColor))
+                            .background(Capsule().fill(primaryColor ?? Color(uiColor: .tertiarySystemFill)))
                     }
                     .buttonStyle(BasicButtonStyle())
                     .fixedSize()

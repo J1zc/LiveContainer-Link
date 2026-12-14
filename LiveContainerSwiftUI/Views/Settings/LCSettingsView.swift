@@ -39,6 +39,8 @@ struct LCSettingsView: View {
     @State var successInfo = ""
 
     @State private var certificateDataFound = false
+    @State private var githubTokenInput = ""
+    @State private var githubTokenIsSet = LCGitHubTokenStore.isSet
     
     @StateObject private var certificateImportAlert = YesNoHelper()
     @StateObject private var certificateImportFromBuiltInSideStoreAlert = YesNoHelper()
@@ -55,6 +57,8 @@ struct LCSettingsView: View {
     @AppStorage("dynamicColors", store: LCUtils.appGroupUserDefault) var dynamicColors = true
     @AppStorage(LCIconAppearanceMode.storageKey, store: LCUtils.appGroupUserDefault) var iconAppearanceModeRaw: String = ""
     @AppStorage(LCIconAppearanceMode.legacyStorageKey, store: LCUtils.appGroupUserDefault) var legacyDarkModeIcon = false
+    @AppStorage(LCHomeBackgroundAppearance.light.storageKey, store: LCUtils.appGroupUserDefault) var homeBackgroundLightFile: String = ""
+    @AppStorage(LCHomeBackgroundAppearance.dark.storageKey, store: LCUtils.appGroupUserDefault) var homeBackgroundDarkFile: String = ""
 
     private var iconAppearanceMode: Binding<LCIconAppearanceMode> {
         Binding(
@@ -101,125 +105,7 @@ struct LCSettingsView: View {
     var body: some View {
         NavigationView {
             Form {
-                if sharedModel.multiLCStatus != 2 {
-                    Section{
-                        if !certificateDataFound {
-                            Button {
-                                Task{ await importCertificate() }
-                            } label: {
-                                Text("lc.settings.importCertificate".loc)
-                            }
-                        } else {
-                            Button {
-                                Task{ await removeCertificate() }
-                            } label: {
-                                Text("lc.settings.removeCertificate".loc)
-                            }
-                        }
-                        if store == .AltStore || store == .SideStore {
-                            Button {
-                                Task{ await importCertificateFromSideStore() }
-                            } label: {
-                                if certificateDataFound {
-                                    Text("lc.settings.refreshCertificateFromStore %@".localizeWithFormat(storeName))
-                                } else {
-                                    Text("lc.settings.importCertificateFromStore %@".localizeWithFormat(storeName))
-                                }
-                            }
-                        }
-                        
-                        NavigationLink {
-                            LCJITLessDiagnoseView()
-                        } label: {
-                            Text("lc.settings.jitlessDiagnose".loc)
-                        }
-
-                    } header: {
-                        Text("lc.settings.jitLess".loc)
-                    } footer: {
-                        Text("lc.settings.jitLessDesc".loc)
-                    }
-                }
-                if (store != .Unknown && store != .ADP) || LCUtils.isAppGroupAltStoreLike() {
-                    Section{
-                        NavigationLink {
-                            LCMultiLCManagementView()
-                        } label: {
-                            if sharedModel.multiLCStatus == 0 {
-                                Text("lc.settings.multiLC".loc)
-                            } else if sharedModel.multiLCStatus == 2 {
-                                Text("lc.settings.multiLCIsSecond".loc)
-                            }
-                            
-                        }
-                        .disabled(sharedModel.multiLCStatus == 2)
-                        
-                        if(sharedModel.multiLCStatus == 2) {
-                            NavigationLink {
-                                LCJITLessDiagnoseView()
-                            } label: {
-                                Text("lc.settings.jitlessDiagnose".loc)
-                            }
-                        }
-                    } footer: {
-                        Text("lc.settings.multiLCDesc".loc)
-                    }
-                }
-                
-                if #available(iOS 16.1, *) {
-                    Section {
-                        NavigationLink {
-                            LCMultitaskSettingView()
-                        } label: {
-                            Text("lc.appBanner.multitask".loc)
-                        }
-                    } footer: {
-                        Text("lc.settings.multitaskDesc".loc)
-                    }
-                }
-                
-                Section {
-                    if JITEnabler == .SideJITServer || JITEnabler == .JITStreamerEBLegacy {
-                        HStack {
-                            Text("lc.settings.JitAddress".loc)
-                            Spacer()
-                            TextField(JITEnabler == .SideJITServer ? "http://x.x.x.x:8080" : "http://[fd00::]:9172", text: $sideJITServerAddress)
-                                .multilineTextAlignment(.trailing)
-                        }
-                    }
-                    if JITEnabler == .SideJITServer {
-                        HStack {
-                            Text("lc.settings.JitUDID".loc)
-                            Spacer()
-                            TextField("", text: $deviceUDID)
-                                .multilineTextAlignment(.trailing)
-                        }
-                    }
-                    Picker(selection: $JITEnabler) {
-                        ForEach(JITEnablerType.allCases) { enablerType in
-                            Text(enablerType.displayName).tag(enablerType)
-                        }
-                    } label: {
-                        Text("lc.settings.jitEnabler".loc)
-                    }
-
-                } header: {
-                    Text("JIT")
-                } footer: {
-                    Text("lc.settings.JitDesc".loc)
-                }
-                
-                Section {
-                    Picker(selection: $selected32BitEmulator) {
-                        ForEach(sharedModel.arm32EmuApps, id: \.self) { app in
-                            Text("lc.common.none".loc).tag("")
-                            Text(app.appInfo.displayName()).tag(app.appInfo.relativeBundlePath!)
-                        }
-                    } label: {
-                        Text("lc.settings.selected32BitEmulator".loc)
-                    }
-                }
-                
+                // MARK: - Appearance (common toggles stay on the top level)
                 Section{
                     Toggle(isOn: $dynamicColors) {
                         Text("lc.settings.dynamicColors".loc)
@@ -239,7 +125,10 @@ struct LCSettingsView: View {
                             errorShow = true
                         }
                     } label: {
-                        Text("lc.settings.homeBackground".loc)
+                        categoryRow(
+                            title: "lc.settings.homeBackground".loc,
+                            summary: homeBackgroundSummary
+                        )
                     }
                     if #available(iOS 26.0, *) {
                         Toggle(isOn: $tabBarMinimizeOnScroll) {
@@ -252,57 +141,80 @@ struct LCSettingsView: View {
                 } footer: {
                     Text("lc.settings.dynamicColors.desc".loc)
                 }
-                
+
+                // MARK: - Installation & signing (certificate, signing
+                // options and the GitHub token for repository sources)
                 Section {
-                    Toggle(isOn: $silentSwitchApp) {
-                        Text("lc.settings.silentSwitchApp".loc)
+                    NavigationLink {
+                        installSigningSettingsPage
+                    } label: {
+                        categoryRow(
+                            title: "lc.settings.category.installSigning".loc,
+                            summary: installSigningSummary
+                        )
                     }
-                } footer: {
-                    Text("lc.settings.silentSwitchAppDesc".loc)
                 }
-                
+
+                // MARK: - Runtime & containers
                 Section {
-                    Toggle(isOn: $silentOpenWebPage) {
-                        Text("lc.settings.silentOpenWebPage".loc)
+                    NavigationLink {
+                        jitSettingsPage
+                    } label: {
+                        categoryRow(
+                            title: "JIT",
+                            summary: JITEnabler.displayName
+                        )
                     }
-                } footer: {
-                    Text("lc.settings.silentOpenWebPageDesc".loc)
+                    NavigationLink {
+                        appContainerSettingsPage
+                    } label: {
+                        categoryRow(
+                            title: "lc.settings.category.appContainer".loc,
+                            summary: appContainerSummary
+                        )
+                    }
+                    if sharedModel.multiLCStatus == 2 {
+                        NavigationLink {
+                            LCJITLessDiagnoseView()
+                        } label: {
+                            Text("lc.settings.jitlessDiagnose".loc)
+                        }
+                    }
+                } header: {
+                    Text("lc.settings.category.runtimeContainer".loc)
                 }
-                
-                if sharedModel.isHiddenAppUnlocked {
+
+                if #available(iOS 16.1, *) {
                     Section {
-                        Toggle(isOn: $strictHiding) {
-                            Text("lc.settings.strictHiding".loc)
+                        NavigationLink {
+                            LCMultitaskSettingView()
+                        } label: {
+                            Text("lc.appBanner.multitask".loc)
                         }
                     } footer: {
-                        Text("lc.settings.strictHidingDesc".loc)
-                    }
-                }
-                
-                Section {
-                    Toggle(isOn: $dontSignApp) {
-                        Text("lc.settings.dontSign".loc)
-                    }
-                } footer: {
-                    Text("lc.settings.dontSignDesc".loc)
-                }
-
-                Section {
-                    Toggle(isOn: $defaultOverwriteInstall) {
-                        Text("lc.settings.defaultOverwriteInstall".loc)
-                    }
-                } footer: {
-                    Text("lc.settings.defaultOverwriteInstallDesc".loc)
-                }
-
-                Section {
-                    Button {
-                        clearNotifications()
-                    } label: {
-                        Text("lc.settings.clearNotifications".loc)
+                        Text("lc.settings.multitaskDesc".loc)
                     }
                 }
 
+                if (store != .Unknown && store != .ADP) || LCUtils.isAppGroupAltStoreLike() {
+                    Section{
+                        NavigationLink {
+                            LCMultiLCManagementView()
+                        } label: {
+                            if sharedModel.multiLCStatus == 0 {
+                                Text("lc.settings.multiLC".loc)
+                            } else if sharedModel.multiLCStatus == 2 {
+                                Text("lc.settings.multiLCIsSecond".loc)
+                            }
+
+                        }
+                        .disabled(sharedModel.multiLCStatus == 2)
+                    } footer: {
+                        Text("lc.settings.multiLCDesc".loc)
+                    }
+                }
+
+                // MARK: - Data & storage
                 Section {
                     if sharedModel.multiLCStatus != 2 {
                         NavigationLink {
@@ -316,8 +228,16 @@ struct LCSettingsView: View {
                     } label: {
                         Text("lc.settings.dataManagement".loc)
                     }
+                    Button {
+                        clearNotifications()
+                    } label: {
+                        Text("lc.settings.clearNotifications".loc)
+                    }
+                } header: {
+                    Text("lc.settings.category.dataStorage".loc)
                 }
-                
+
+                // MARK: - About
                 Section {
                     HStack {
                         Image("GitHub")
@@ -342,7 +262,7 @@ struct LCSettingsView: View {
                 } footer: {
                     Text("lc.settings.warning".loc)
                 }
-                
+
                 VStack{
                     Text(LCUtils.getVersionInfo())
                         .foregroundStyle(.gray)
@@ -353,7 +273,7 @@ struct LCSettingsView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
                     .background(Color(UIColor.systemGroupedBackground))
                     .listRowInsets(EdgeInsets())
-                
+
                 if sharedModel.developerMode {
                     Section {
                         Toggle(isOn: $injectToLCItelf) {
@@ -495,6 +415,233 @@ struct LCSettingsView: View {
         }
     }
     
+    // MARK: - Category rows & summaries
+
+    private func categoryRow(title: String, summary: String?) -> some View {
+        HStack {
+            Text(title)
+            Spacer()
+            if let summary {
+                Text(summary)
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+            }
+        }
+    }
+
+    private var homeBackgroundSummary: String {
+        if homeBackgroundLightFile.isEmpty && homeBackgroundDarkFile.isEmpty {
+            return "lc.common.none".loc
+        }
+        return "lc.settings.homeBackground.set".loc
+    }
+
+    private var installSigningSummary: String {
+        // The second LiveContainer has no certificate section, so the
+        // GitHub token state is the meaningful summary there.
+        if sharedModel.multiLCStatus == 2 {
+            return githubTokenIsSet
+                ? "lc.settings.githubToken.set".loc
+                : "lc.settings.githubToken.notSet".loc
+        }
+        return certificateDataFound
+            ? "lc.settings.certificate.imported".loc
+            : "lc.settings.certificate.notImported".loc
+    }
+
+    private var appContainerSummary: String? {
+        guard !selected32BitEmulator.isEmpty else { return nil }
+        return sharedModel.arm32EmuApps
+            .first { $0.appInfo.relativeBundlePath == selected32BitEmulator }?
+            .appInfo.displayName()
+    }
+
+    // MARK: - Installation & signing
+
+    private var installSigningSettingsPage: some View {
+        Form {
+            if sharedModel.multiLCStatus != 2 {
+                Section{
+                    if !certificateDataFound {
+                        Button {
+                            Task{ await importCertificate() }
+                        } label: {
+                            Text("lc.settings.importCertificate".loc)
+                        }
+                    } else {
+                        Button {
+                            Task{ await removeCertificate() }
+                        } label: {
+                            Text("lc.settings.removeCertificate".loc)
+                        }
+                    }
+                    if store == .AltStore || store == .SideStore {
+                        Button {
+                            Task{ await importCertificateFromSideStore() }
+                        } label: {
+                            if certificateDataFound {
+                                Text("lc.settings.refreshCertificateFromStore %@".localizeWithFormat(storeName))
+                            } else {
+                                Text("lc.settings.importCertificateFromStore %@".localizeWithFormat(storeName))
+                            }
+                        }
+                    }
+
+                    NavigationLink {
+                        LCJITLessDiagnoseView()
+                    } label: {
+                        Text("lc.settings.jitlessDiagnose".loc)
+                    }
+
+                } header: {
+                    Text("lc.settings.jitLess".loc)
+                } footer: {
+                    Text("lc.settings.jitLessDesc".loc)
+                }
+            }
+
+            Section {
+                Toggle(isOn: $dontSignApp) {
+                    Text("lc.settings.dontSign".loc)
+                }
+            } footer: {
+                Text("lc.settings.dontSignDesc".loc)
+            }
+
+            Section {
+                Toggle(isOn: $defaultOverwriteInstall) {
+                    Text("lc.settings.defaultOverwriteInstall".loc)
+                }
+            } footer: {
+                Text("lc.settings.defaultOverwriteInstallDesc".loc)
+            }
+
+            Section {
+                if githubTokenIsSet {
+                    HStack {
+                        Text("lc.settings.githubToken".loc)
+                        Spacer()
+                        Text("lc.settings.githubToken.set".loc)
+                            .foregroundStyle(.secondary)
+                    }
+                    Button(role: .destructive) {
+                        LCGitHubTokenStore.clear()
+                        githubTokenIsSet = false
+                        githubTokenInput = ""
+                    } label: {
+                        Text("lc.settings.githubToken.clear".loc)
+                    }
+                }
+                HStack {
+                    SecureField("lc.settings.githubToken".loc, text: $githubTokenInput)
+                        .autocapitalization(.none)
+                        .disableAutocorrection(true)
+                    Button {
+                        LCGitHubTokenStore.setToken(githubTokenInput)
+                        githubTokenIsSet = LCGitHubTokenStore.isSet
+                        githubTokenInput = ""
+                    } label: {
+                        Text("lc.settings.githubToken.save".loc)
+                    }
+                    .disabled(githubTokenInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            } header: {
+                Text("GitHub")
+            } footer: {
+                Text("lc.settings.githubToken.desc".loc)
+            }
+        }
+        .softTopScrollEdge()
+        .navigationTitle("lc.settings.category.installSigning".loc)
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    // MARK: - JIT
+
+    private var jitSettingsPage: some View {
+        Form {
+            Section {
+                if JITEnabler == .SideJITServer || JITEnabler == .JITStreamerEBLegacy {
+                    HStack {
+                        Text("lc.settings.JitAddress".loc)
+                        Spacer()
+                        TextField(JITEnabler == .SideJITServer ? "http://x.x.x.x:8080" : "http://[fd00::]:9172", text: $sideJITServerAddress)
+                            .multilineTextAlignment(.trailing)
+                    }
+                }
+                if JITEnabler == .SideJITServer {
+                    HStack {
+                        Text("lc.settings.JitUDID".loc)
+                        Spacer()
+                        TextField("", text: $deviceUDID)
+                            .multilineTextAlignment(.trailing)
+                    }
+                }
+                Picker(selection: $JITEnabler) {
+                    ForEach(JITEnablerType.allCases) { enablerType in
+                        Text(enablerType.displayName).tag(enablerType)
+                    }
+                } label: {
+                    Text("lc.settings.jitEnabler".loc)
+                }
+
+            } header: {
+                Text("JIT")
+            } footer: {
+                Text("lc.settings.JitDesc".loc)
+            }
+        }
+        .softTopScrollEdge()
+        .navigationTitle("JIT")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    // MARK: - Apps & containers
+
+    private var appContainerSettingsPage: some View {
+        Form {
+            Section {
+                Toggle(isOn: $silentSwitchApp) {
+                    Text("lc.settings.silentSwitchApp".loc)
+                }
+            } footer: {
+                Text("lc.settings.silentSwitchAppDesc".loc)
+            }
+
+            Section {
+                Toggle(isOn: $silentOpenWebPage) {
+                    Text("lc.settings.silentOpenWebPage".loc)
+                }
+            } footer: {
+                Text("lc.settings.silentOpenWebPageDesc".loc)
+            }
+
+            if sharedModel.isHiddenAppUnlocked {
+                Section {
+                    Toggle(isOn: $strictHiding) {
+                        Text("lc.settings.strictHiding".loc)
+                    }
+                } footer: {
+                    Text("lc.settings.strictHidingDesc".loc)
+                }
+            }
+
+            Section {
+                Picker(selection: $selected32BitEmulator) {
+                    ForEach(sharedModel.arm32EmuApps, id: \.self) { app in
+                        Text("lc.common.none".loc).tag("")
+                        Text(app.appInfo.displayName()).tag(app.appInfo.relativeBundlePath!)
+                    }
+                } label: {
+                    Text("lc.settings.selected32BitEmulator".loc)
+                }
+            }
+        }
+        .softTopScrollEdge()
+        .navigationTitle("lc.settings.category.appContainer".loc)
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
     func openGitHub() {
         UIApplication.shared.open(URL(string: "https://github.com/LiveContainer/LiveContainer")!)
     }

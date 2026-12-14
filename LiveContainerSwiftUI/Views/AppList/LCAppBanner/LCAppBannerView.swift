@@ -132,18 +132,15 @@ final class LCAppBannerRootView: UIView {
         traitCollection: UITraitCollection
     ) {
         let icon = appInfo.iconIsDarkIcon(darkModeIcon) ?? UIImage()
-        // Skip the hue extraction (and its cache write) entirely when
-        // dynamic colors are off; the fallback doubles as the accent.
-        let mainColor = dynamicColors
-            ? Self.extractMainHueColor(appInfo: appInfo, icon: icon, darkModeIcon: darkModeIcon)
-            : (UIColor(named: "FontColor") ?? .systemBlue)
-        let accentColor = mainColor
-        // Card background normalized away from the system background
-        // and label color; also corrects already-cached dark colors.
-        let cardColor = mainColor.normalizedCardColor(
-            darkMode: traitCollection.userInterfaceStyle == .dark
-        )
-        let textColor = Self.readableTextColor(for: cardColor, traitCollection: traitCollection)
+        // The banner is no longer used on the home screen (the grid
+        // replaced it), and dynamic colors now only tint the source
+        // app cards. Keep this view on native colors regardless of
+        // the toggle: secondarySystemBackground card, secondaryLabel
+        // text, systemBlue run button. The dynamicColors parameter
+        // stays for call-site compatibility but is ignored.
+        _ = dynamicColors
+        let accentColor = UIColor.systemBlue
+        let textColor = UIColor.secondaryLabel
 
         iconImageView.image = icon
         nameLabel.text = model.displayName
@@ -165,9 +162,7 @@ final class LCAppBannerRootView: UIView {
         bit32Badge.isHidden = !model.uiIs32bit
         bit32Badge.backgroundColor = UIColor(named: "32BitBadgeColor") ?? .systemBlue
 
-        visualBackgroundView.backgroundColor = dynamicColors
-            ? cardColor.withAlphaComponent(0.5)
-            : (UIColor(named: "AppBannerBG") ?? .secondarySystemBackground)
+        visualBackgroundView.backgroundColor = .secondarySystemBackground
         runControl.update(
             color: accentColor,
             isSigning: model.isSigningInProgress,
@@ -184,8 +179,11 @@ final class LCAppBannerRootView: UIView {
     }
 
     /// Main hue color of an app icon, persisted on LCAppInfo
-    /// (cachedColor / cachedColorDark). Shared with the home-screen
-    /// grid cell's dynamic-color tile.
+    /// (cachedColor / cachedColorDark). Currently unused: dynamic
+    /// colors only tint source app cards (from source-declared
+    /// tints), and the home-screen grid has no color tile. Kept so
+    /// the persisted cache stays readable if icon-derived tinting
+    /// returns.
     static func extractMainHueColor(appInfo: LCAppInfo, icon: UIImage, darkModeIcon: Bool) -> UIColor {
         if darkModeIcon, let cachedColor = appInfo.cachedColorDark {
             return cachedColor
@@ -239,37 +237,6 @@ final class LCAppBannerRootView: UIView {
         return color
     }
 
-    private static func readableTextColor(for color: UIColor, traitCollection: UITraitCollection) -> UIColor {
-        let resolvedColor = color.resolvedColor(with: traitCollection)
-        let systemBackground = UIColor.systemBackground.resolvedColor(with: traitCollection)
-        var red: CGFloat = 0
-        var green: CGFloat = 0
-        var blue: CGFloat = 0
-        var alpha: CGFloat = 0
-        var backgroundRed: CGFloat = 0
-        var backgroundGreen: CGFloat = 0
-        var backgroundBlue: CGFloat = 0
-        var backgroundAlpha: CGFloat = 0
-        resolvedColor.getRed(&red, green: &green, blue: &blue, alpha: &alpha)
-        systemBackground.getRed(
-            &backgroundRed,
-            green: &backgroundGreen,
-            blue: &backgroundBlue,
-            alpha: &backgroundAlpha
-        )
-
-        red = 0.5 * red + 0.5 * backgroundRed
-        green = 0.5 * green + 0.5 * backgroundGreen
-        blue = 0.5 * blue + 0.5 * backgroundBlue
-        let brightness = 0.2126 * red + 0.7152 * green + 0.0722 * blue
-        let offset: CGFloat = brightness < 0.5 ? 0.4 : -0.4
-        return UIColor(
-            red: min(max(red + offset, 0), 1),
-            green: min(max(green + offset, 0), 1),
-            blue: min(max(blue + offset, 0), 1),
-            alpha: 1
-        )
-    }
 }
 
 private final class LCAppBannerBadgeView: UIView {

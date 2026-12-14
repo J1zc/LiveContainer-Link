@@ -36,7 +36,6 @@ struct LCAppGridCell: View {
     @ObservedObject var model: LCAppModel
     let delegate: LCAppBannerDelegate
     let darkModeIcon: Bool
-    var dynamicColors: Bool = true
     let onCustomBackground: Bool
     let iconSize: CGFloat
     let onError: (String) -> Void
@@ -55,10 +54,6 @@ struct LCAppGridCell: View {
     @State private var exportDocument = LCIconExportDocument(data: Data())
     @State private var exportFileName = "Icon"
     @State private var exportPresented = false
-    // Icon main-hue color for the dynamic-color tile, computed once
-    // (and on dark-icon / toggle changes), never in body: extraction
-    // may write the persisted cache on LCAppInfo.
-    @State private var iconTint: Color? = nil
 
     private var icon: UIImage {
         model.appInfo.iconIsDarkIcon(darkModeIcon) ?? UIImage()
@@ -101,21 +96,6 @@ struct LCAppGridCell: View {
         ) { context in
             cellBody(angle: wiggleAngle(at: context.date))
         }
-        .onAppear {
-            updateIconTint()
-        }
-        .onChange(of: dynamicColors) { _ in
-            updateIconTint()
-        }
-        .onChange(of: darkModeIcon) { _ in
-            updateIconTint()
-        }
-        .onChange(of: colorScheme) { _ in
-            updateIconTint()
-        }
-        .onChange(of: model.appInfo.relativeBundlePath) { _ in
-            updateIconTint()
-        }
     }
 
     private func wiggleAngle(at date: Date) -> Double {
@@ -125,18 +105,6 @@ struct LCAppGridCell: View {
         let phase = wigglePhase ? 0.0 : Double.pi
         let t = date.timeIntervalSinceReferenceDate
         return sin(t * 2 * Double.pi / 0.52 + phase) * 1.3
-    }
-
-    private func updateIconTint() {
-        guard dynamicColors else {
-            iconTint = nil
-            return
-        }
-        iconTint = Color(uiColor: LCAppBannerRootView.extractMainHueColor(
-            appInfo: model.appInfo,
-            icon: icon,
-            darkModeIcon: darkModeIcon
-        ).normalizedCardColor(darkMode: colorScheme == .dark))
     }
 
     @ViewBuilder
@@ -154,17 +122,9 @@ struct LCAppGridCell: View {
         }
         .frame(maxWidth: .infinity)
         .contentShape(Rectangle())
-        // Dynamic colors: a pale tile in the icon's main hue behind
-        // the whole cell; no tile at all when the setting is off.
-        .background {
-            if dynamicColors, let iconTint {
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .fill(iconTint.opacity(onCustomBackground ? 0.30 : 0.16))
-                    .padding(.horizontal, 1)
-                    .padding(.vertical, -4)
-            }
-        }
-        .animation(.easeInOut(duration: 0.2), value: dynamicColors)
+        // No dynamic-color tile on the home screen: dynamic colors
+        // only tint the source app cards. The grid stays plain
+        // icon + name like the system home screen.
         // Rotate around the icon's center, not the cell's (the name
         // below would otherwise swing the icon off its slot).
         .rotationEffect(
@@ -212,12 +172,42 @@ struct LCAppGridCell: View {
                 let previewSize = iconSize * 1.25
                 let cornerRadius = previewSize * 0.2667
                 let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                IconImageView(icon: icon)
-                    .frame(width: previewSize, height: previewSize)
-                    .clipShape(shape)
-                    .contentShape(shape)
-                    .background(Color.clear, in: shape)
-                    .shadow(color: .black.opacity(0.25), radius: 12, x: 0, y: 6)
+                let isDark = colorScheme == .dark
+                // In dark mode the clear background shape makes the
+                // system draw its preview-platter edge highlight
+                // around the whole squircle, visible as bright lines
+                // down both sides (in light mode the sides blend into
+                // the backdrop and only the top/bottom specular
+                // shows). Dropping the background shape in dark mode
+                // lets the platter follow the icon's own silhouette;
+                // the hairline inset stroke covers any remaining side
+                // specular at the very edge. Light mode keeps the
+                // exact previous rendering.
+                Group {
+                    if isDark {
+                        IconImageView(icon: icon)
+                            .frame(width: previewSize, height: previewSize)
+                            .clipShape(shape)
+                            .contentShape(shape)
+                    } else {
+                        IconImageView(icon: icon)
+                            .frame(width: previewSize, height: previewSize)
+                            .clipShape(shape)
+                            .contentShape(shape)
+                            .background(Color.clear, in: shape)
+                    }
+                }
+                .overlay {
+                    if isDark {
+                        shape.strokeBorder(Color.black.opacity(0.18), lineWidth: 1)
+                    }
+                }
+                .shadow(
+                    color: .black.opacity(isDark ? 0.4 : 0.25),
+                    radius: isDark ? 10 : 12,
+                    x: 0,
+                    y: isDark ? 5 : 6
+                )
             }
         } else {
             image.contextMenu {

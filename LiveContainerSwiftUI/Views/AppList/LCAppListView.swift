@@ -52,8 +52,9 @@ private struct LCAppGridSlot: Identifiable {
 
 /// Placeholder home-screen icon for the app currently downloading /
 /// installing: dimmed icon (the source's remote icon, or the default
-/// icon for URL/file installs) with a progress ring, name and status
-/// below, sized exactly like LCAppGridCell (icon + 6 + 30 name area).
+/// icon for URL/file installs) with a progress ring (percentage
+/// centered inside it) and only the name below, sized exactly like
+/// LCAppGridCell (icon + 6 + 30 name area).
 /// Long-press offers cancel while downloading; once installing there
 /// is no menu at all, since the install phase cannot be cancelled.
 private struct LCPendingInstallCell: View {
@@ -75,23 +76,6 @@ private struct LCPendingInstallCell: View {
             return min(max(installProgress, 0), 1)
         case .awaitingChoice:
             return nil
-        }
-    }
-
-    private var statusText: String {
-        switch pending.phase {
-        case .downloading:
-            if let ringProgress {
-                return "\(Int(ringProgress * 100))%"
-            }
-            return "lc.download.downloading".loc
-        case .installing:
-            if installProgress > 0 {
-                return "\(Int(min(installProgress, 1) * 100))%"
-            }
-            return "lc.appList.installing".loc
-        case .awaitingChoice:
-            return "lc.appList.installWaitingChoice".loc
         }
     }
 
@@ -128,6 +112,15 @@ private struct LCPendingInstallCell: View {
                         .frame(width: iconSize * 0.52, height: iconSize * 0.52)
                         .rotationEffect(.degrees(-90))
                         .animation(.linear(duration: 0.2), value: ringProgress)
+                    // Percentage centered inside the ring; the area
+                    // under the icon shows only the name. The
+                    // indeterminate spinner branch shows no number.
+                    Text("\(Int(ringProgress * 100))%")
+                        .font(.system(size: max(9, iconSize * 0.18), weight: .semibold))
+                        .foregroundColor(.white)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                        .frame(width: iconSize * 0.52)
                 } else {
                     ProgressView()
                         .progressViewStyle(.circular)
@@ -135,19 +128,14 @@ private struct LCPendingInstallCell: View {
                 }
             }
             .shadow(color: .black.opacity(onCustomBackground ? 0.25 : 0.12), radius: 3, x: 0, y: 2)
-            VStack(spacing: 0) {
-                Text(pending.name)
-                    .font(.system(size: 12))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                Text(statusText)
-                    .font(.system(size: 11))
-                    .lineLimit(1)
-            }
-            .foregroundColor(onCustomBackground ? .white : .primary)
-            .shadow(color: .black.opacity(onCustomBackground ? 0.45 : 0), radius: 2, x: 0, y: 1)
-            .multilineTextAlignment(.center)
-            .frame(height: 30, alignment: .top)
+            Text(pending.name)
+                .font(.system(size: 12))
+                .lineLimit(2)
+                .truncationMode(.tail)
+                .foregroundColor(onCustomBackground ? .white : .primary)
+                .shadow(color: .black.opacity(onCustomBackground ? 0.45 : 0), radius: 2, x: 0, y: 1)
+                .multilineTextAlignment(.center)
+                .frame(height: 30, alignment: .top)
         }
         .frame(maxWidth: .infinity)
         .contentShape(Rectangle())
@@ -220,7 +208,6 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     @EnvironmentObject private var sharedAppSortManager : LCAppSortManager
     
     @AppStorage("LCMultitaskMode", store: LCUtils.appGroupUserDefault) var multitaskMode: MultitaskMode = .virtualWindow
-    @AppStorage("dynamicColors", store: LCUtils.appGroupUserDefault) private var dynamicColors = true
     @LCDarkModeIcon private var darkModeIcon: Bool = false
 
     @Environment(\.colorScheme) private var colorScheme
@@ -359,7 +346,6 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             model: app,
             delegate: self,
             darkModeIcon: darkModeIcon,
-            dynamicColors: dynamicColors,
             onCustomBackground: hasCustomBackground,
             iconSize: gridIconSize,
             onError: { message in
@@ -523,7 +509,6 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     model: app,
                     delegate: self,
                     darkModeIcon: darkModeIcon,
-                    dynamicColors: dynamicColors,
                     onCustomBackground: hasCustomBackground,
                     iconSize: gridIconSize,
                     onError: { message in
@@ -1397,6 +1382,14 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             throw "lc.appList.urlFileIsNotIpaError".loc
         }
 
+        // A package without a Payload directory (or an extraction
+        // that produced nothing) is "bundle not found", not the raw
+        // CocoaError from listing a missing directory.
+        var payloadIsDirectory: ObjCBool = false
+        guard fm.fileExists(atPath: payloadPath.path, isDirectory: &payloadIsDirectory),
+              payloadIsDirectory.boolValue else {
+            throw "lc.appList.bundleNotFondError".loc
+        }
         let payloadContents = try fm.contentsOfDirectory(atPath: payloadPath.path)
         var appBundleName : String? = nil
         for fileName in payloadContents {

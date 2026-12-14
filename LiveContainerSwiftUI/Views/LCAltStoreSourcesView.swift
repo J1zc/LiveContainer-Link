@@ -40,6 +40,15 @@ struct AltStoreSourceApp: Identifiable, Hashable {
     let versions: [AltStoreSourceAppVersion]
     let latestVersion: AltStoreSourceAppVersion?
     let isBeta: Bool
+    /// "owner/repo" when this app comes from a GitHub repository
+    /// source. The real bundle identifier is unknown until the IPA
+    /// is installed, so bundleIdentifier holds a placeholder and
+    /// display / install-state code uses this instead. Nil for
+    /// AltStore source apps.
+    var githubRepository: String? = nil
+    /// Default branch of the GitHub repository, for resolving
+    /// relative README links and images.
+    var githubDefaultBranch: String? = nil
 }
 
 struct AltStoreSource: Identifiable, Hashable {
@@ -85,6 +94,11 @@ private struct AltStoreSourceAppResponse: Decodable {
     let screenshotURLs: FlexibleScreenshotURLs?
     let screenshots: FlexibleScreenshotURLs?
     let versions: [AltStoreSourceAppVersionResponse]?
+    /// Only present in the on-disk cache of a GitHub repository
+    /// source, which is serialized in AltStore format; real
+    /// AltStore sources never send these.
+    let githubRepository: String?
+    let githubDefaultBranch: String?
     
     enum CodingKeys: String, CodingKey {
         case beta
@@ -104,6 +118,8 @@ private struct AltStoreSourceAppResponse: Decodable {
         case screenshotURLs
         case screenshots
         case versions
+        case githubRepository
+        case githubDefaultBranch
     }
 }
 
@@ -193,6 +209,9 @@ final class AltStoreSourcesViewModel: ObservableObject {
             if let source {
                 return source.name
             }
+            if let ref = GitHubRepositoryRef(url: url) {
+                return ref.fullName
+            }
             if let host = url.host, !host.isEmpty {
                 return host
             }
@@ -270,7 +289,12 @@ final class AltStoreSourcesViewModel: ObservableObject {
         sources[index].error = nil
         let previousData = cachedData(for: url)
         do {
-            let (source, data) = try await AltStoreSourceLoader.load(from: url)
+            let (source, data): (AltStoreSource, Data)
+            if let ref = GitHubRepositoryRef(url: url) {
+                (source, data) = try await GitHubSourceLoader.load(ref: ref)
+            } else {
+                (source, data) = try await AltStoreSourceLoader.load(from: url)
+            }
             guard let sourceIndex = sources.firstIndex(where: { $0.url == url }) else {
                 return
             }
@@ -312,6 +336,11 @@ final class AltStoreSourcesViewModel: ObservableObject {
         let trimmed = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             return nil
+        }
+        // A GitHub repository link becomes a repository source,
+        // stored as its canonical URL; refresh recognizes the shape.
+        if let ref = GitHubRepositoryRef.parse(trimmed) {
+            return ref.canonicalURL
         }
         if trimmed.hasPrefix("/") {
             return URL(fileURLWithPath: trimmed)
@@ -435,7 +464,12 @@ enum AltStoreSourceLoader {
         }
         
         let versions = buildVersions(from: response, baseURL: baseURL)
-        let latest = versions.first ?? buildLegacyVersion(from: response, baseURL: baseURL)
+        // GitHub cache entries keep the release notes in the legacy
+        // app-level fields and the asset file names in the version
+        // entries, so the legacy entry is the latest version there.
+        let latest = response.githubRepository != nil
+            ? (buildLegacyVersion(from: response, baseURL: baseURL) ?? versions.first)
+            : (versions.first ?? buildLegacyVersion(from: response, baseURL: baseURL))
         let screenshotStrings: [String] = (response.screenshotURLs ?? response.screenshots)?.values ?? []
         let screenshots: [URL] = screenshotStrings.compactMap { url(for: $0, baseURL: baseURL) }
         
@@ -452,7 +486,9 @@ enum AltStoreSourceLoader {
             screenshots: screenshots,
             versions: versions,
             latestVersion: latest,
-            isBeta: response.beta ?? false
+            isBeta: response.beta ?? false,
+            githubRepository: response.githubRepository,
+            githubDefaultBranch: response.githubDefaultBranch
         )
     }
     
@@ -926,6 +962,10 @@ struct LCSourcesView: View {
             if app.bundleIdentifier.lowercased().contains(lower) {
                 return true
             }
+            if let repository = app.githubRepository?.lowercased(),
+               repository.contains(lower) {
+                return true
+            }
             if let developer = app.developerName?.lowercased(), developer.contains(lower) {
                 return true
             }
@@ -949,7 +989,15 @@ struct LCSourcesView: View {
     }
     
     private func installState(for app: AltStoreSourceApp) -> LCSourceInstallState {
-        sharedModel.sourceInstallState(
+        if app.githubRepository != nil {
+            // Bundle identifier unknown until installed: match by
+            // app name against the repository name instead.
+            return sharedModel.githubSourceInstallState(
+                repositoryName: app.name,
+                latestVersion: app.latestVersion?.version
+            )
+        }
+        return sharedModel.sourceInstallState(
             bundleIdentifier: app.bundleIdentifier,
             latestVersion: app.latestVersion?.version
         )
@@ -970,7 +1018,7 @@ struct LCSourcesView: View {
         install(pending: PendingInstall(
             name: app.name,
             iconURL: app.iconURL,
-            bundleId: app.bundleIdentifier,
+            bundleId: app.githubRepository == nil ? app.bundleIdentifier : nil,
             phase: .downloading,
             downloadURL: downloadURL
         ))
@@ -1095,6 +1143,8 @@ private struct ManageSourcesSheet: View {
                     .padding(.vertical, 4)
                 } header: {
                     Text("lc.sources.manage.manual".loc)
+                } footer: {
+                    Text("lc.sources.manage.manual.footer".loc)
                 }
             }
             .listStyle(.insetGrouped)
@@ -1283,36 +1333,48 @@ private struct LCSourceAppBanner: View {
     @AppStorage("dynamicColors", store: LCUtils.appGroupUserDefault) private var dynamicColors = true
     @Environment(\.colorScheme) var colorScheme
     
-    private var primaryColor: Color {
-        guard dynamicColors else { return Color("FontColor") }
-        return app.tintColor ?? source.tintColor ?? Color("FontColor")
+    /// Source-provided tint, only while dynamic colors are on. Nil
+    /// when the setting is off or neither the app nor the source
+    /// declares a tint: the card then uses native iOS colors instead
+    /// of the old FontColor/AppBannerBG blue fallback (FontColor is
+    /// a fixed #66B1FF with no dark variant, which made every card
+    /// and install capsule blue regardless of the toggle).
+    private var primaryColor: Color? {
+        guard dynamicColors else { return nil }
+        return app.tintColor ?? source.tintColor
     }
-    
+
     /// Card background color normalized away from the system
     /// background and label color (source tint colors can be
     /// near-black/near-white). The install capsule keeps the raw
     /// primary color.
-    private var cardColor: Color {
-        primaryColor.normalizedCardColor(darkMode: colorScheme == .dark)
+    private var cardColor: Color? {
+        primaryColor?.normalizedCardColor(darkMode: colorScheme == .dark)
     }
 
     private var textColor: Color {
-        let color = dynamicColors ? cardColor : Color("FontColor")
-        return color.readableTextColor()
+        guard let cardColor else { return .secondary }
+        return cardColor.readableTextColor()
     }
 
     private var backgroundColor: Color {
-        dynamicColors ? cardColor.opacity(0.5) : Color("AppBannerBG")
+        guard let cardColor else {
+            return Color(uiColor: .secondarySystemBackground)
+        }
+        return cardColor.opacity(0.5)
     }
     
     private var metadataText: String {
+        // GitHub apps have no known bundle identifier; show the
+        // repository instead of the placeholder.
+        let identifier = app.githubRepository ?? app.bundleIdentifier
         guard let latest = app.latestVersion else {
-            return app.bundleIdentifier
+            return identifier
         }
         if let build = latest.buildVersion, !build.isEmpty {
-            return "\(latest.version) (\(build)) • \(app.bundleIdentifier)"
+            return "\(latest.version) (\(build)) • \(identifier)"
         }
-        return "\(latest.version) • \(app.bundleIdentifier)"
+        return "\(latest.version) • \(identifier)"
     }
     
     private var subtitleText: String {
@@ -1371,7 +1433,10 @@ private struct LCSourceAppBanner: View {
             } label: {
                 Text(actionTitle)
                     .bold()
-                    .foregroundColor(.white)
+                    // No tint (dynamic colors off, or the source
+                    // declares none): native App Store style capsule,
+                    // gray fill with accent text, instead of blue.
+                    .foregroundColor(primaryColor == nil ? .accentColor : .white)
                     .lineLimit(1)
                     .frame(height: 32)
                     .minimumScaleFactor(0.1)
@@ -1382,7 +1447,7 @@ private struct LCSourceAppBanner: View {
             .frame(height: 32)
             .fixedSize()
             .background(
-                Capsule().fill(dynamicColors ? primaryColor : Color("FontColor"))
+                Capsule().fill(primaryColor ?? Color(uiColor: .tertiarySystemFill))
             )
             .clipShape(Capsule())
         }

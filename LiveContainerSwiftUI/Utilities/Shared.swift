@@ -232,6 +232,59 @@ extension SharedModel {
         }
         return .update
     }
+
+    /// Install-button state for a GitHub repository app, whose real
+    /// bundle identifier is unknown until the IPA is installed.
+    /// Installed apps are matched by name instead: the repository
+    /// name and the installed display name (or the last component
+    /// of its bundle identifier) are compared with case, spaces and
+    /// punctuation removed, and one being a prefix of the other
+    /// also counts ("Kazumi-Swift" vs the installed "Kazumi").
+    /// A name match with an older or uncomparable version shows
+    /// "update", at or past the release tag shows "open", and no
+    /// match shows "install" — so the updatable category only
+    /// lists GitHub apps that were recognized as installed. The
+    /// trade-off is that a same-named unrelated app can be mistaken
+    /// for this one; tapping update still installs over it only
+    /// after the usual replace prompt.
+    func githubSourceInstallState(repositoryName: String, latestVersion: String?) -> LCSourceInstallState {
+        let target = Self.normalizedAppName(repositoryName)
+        guard !target.isEmpty else {
+            return .install
+        }
+        let matches = (apps + hiddenApps + arm32EmuApps).filter { model in
+            let candidates = [
+                Self.normalizedAppName(model.displayName),
+                Self.normalizedAppName(model.bundleIdentifier.components(separatedBy: ".").last ?? ""),
+            ]
+            return candidates.contains { candidate in
+                guard !candidate.isEmpty else { return false }
+                if candidate == target { return true }
+                let shorter = min(candidate.count, target.count)
+                guard shorter >= 4 else { return false }
+                return candidate.hasPrefix(target) || target.hasPrefix(candidate)
+            }
+        }
+        guard !matches.isEmpty else {
+            return .install
+        }
+        guard let latestVersion, !latestVersion.isEmpty else {
+            return .update
+        }
+        for match in matches {
+            guard let result = LCVersionCompare.compare(match.version, latestVersion) else {
+                continue
+            }
+            if result == .orderedSame || result == .orderedDescending {
+                return .open(match)
+            }
+        }
+        return .update
+    }
+
+    private static func normalizedAppName(_ name: String) -> String {
+        name.lowercased().filter { $0.isLetter || $0.isNumber }
+    }
 }
 
 extension LCAppModel {
