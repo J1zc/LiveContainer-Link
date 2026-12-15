@@ -1,0 +1,31 @@
+name: Upload release assets
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag
+        required: true
+      run_id:
+        description: Build run id to take artifacts from
+        required: true
+permissions:
+  contents: write
+  actions: read
+jobs:
+  upload:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: artifacts
+      - name: Upload IPAs to release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "${{ inputs.tag }}" \
+            "artifacts/LiveContainer.ipa/LiveContainer.ipa" \
+            "artifacts/LiveContainer+SideStore.ipa/LiveContainer+SideStore.ipa" \
+            --repo "$GITHUB_REPOSITORY" --clobber
