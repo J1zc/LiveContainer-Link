@@ -230,8 +230,13 @@ final class AltStoreSourcesViewModel: ObservableObject {
     }
     
     @Published private(set) var sources: [SourceItem] = []
+    /// Sources hidden from the flat ("all apps" / updates)
+    /// categories; they still show in grouped mode. Persisted
+    /// by source URL, like the source list itself.
+    @Published private(set) var hiddenFromAllURLs: Set<URL> = []
     @Published var isRefreshingAll = false
     private let defaultsKey = "LCAltStoreSourceURLs"
+    private let hiddenDefaultsKey = "LCAltStoreHiddenFromAllSourceURLs"
 
     private let cacheDirectoryName = "AltStoreSourceCache"
     private var hasLoadedSources = false
@@ -262,8 +267,31 @@ final class AltStoreSourcesViewModel: ObservableObject {
     
     func removeSource(_ item: SourceItem) {
         sources.removeAll { $0.id == item.id }
+        if hiddenFromAllURLs.remove(item.url) != nil {
+            persistHiddenFromAll()
+        }
         persistSources()
         removeCache(for: item.url)
+    }
+
+    func isHiddenFromAll(_ item: SourceItem) -> Bool {
+        hiddenFromAllURLs.contains(item.url)
+    }
+
+    func toggleHiddenFromAll(_ item: SourceItem) {
+        if hiddenFromAllURLs.contains(item.url) {
+            hiddenFromAllURLs.remove(item.url)
+        } else {
+            hiddenFromAllURLs.insert(item.url)
+        }
+        persistHiddenFromAll()
+    }
+
+    private func persistHiddenFromAll() {
+        UserDefaults.standard.set(
+            hiddenFromAllURLs.map { $0.absoluteString }.sorted(),
+            forKey: hiddenDefaultsKey
+        )
     }
     
     func refreshSource(_ item: SourceItem) async {
@@ -318,6 +346,9 @@ final class AltStoreSourcesViewModel: ObservableObject {
         let stored = defaults.array(forKey: defaultsKey) as? [String] ?? []
         let urls = stored.compactMap { URL(string: $0) }
         self.sources = urls.map { SourceItem(url: $0, isLoading: false) }
+        let hidden = defaults.array(forKey: hiddenDefaultsKey) as? [String] ?? []
+        self.hiddenFromAllURLs = Set(hidden.compactMap { URL(string: $0) })
+            .intersection(Set(urls))
         for index in sources.indices {
             let url = sources[index].url
             if let data = cachedData(for: url),
@@ -641,80 +672,52 @@ struct LCSourcesView: View {
                     }
                     .padding()
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
-                } else {
+                } else if displayMode != .grouped {
                     ScrollView {
-                        if displayMode != .grouped {
-                            LazyVStack(spacing: 12) {
-                                ForEach(flatEntries) { entry in
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        HStack(alignment: .firstTextBaseline, spacing: 8) {
-                                            Text(entry.sourceName)
+                        LazyVStack(spacing: 12) {
+                            ForEach(flatEntries) { entry in
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                        Text(entry.sourceName)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                        Spacer(minLength: 8)
+                                        if let releaseDate = entry.latestReleaseDate {
+                                            Text(Self.releaseDateFormatter.string(from: releaseDate))
                                                 .font(.caption)
                                                 .foregroundStyle(.secondary)
                                                 .lineLimit(1)
-                                            Spacer(minLength: 8)
-                                            if let releaseDate = entry.latestReleaseDate {
-                                                Text(Self.releaseDateFormatter.string(from: releaseDate))
-                                                    .font(.caption)
-                                                    .foregroundStyle(.secondary)
-                                                    .lineLimit(1)
-                                            }
                                         }
-                                        .padding(.horizontal, 4)
-                                        LCSourceAppBanner(
-                                            app: entry.app,
-                                            source: entry.source,
-                                            installState: installState(for: entry.app),
-                                            installAction: install(app:),
-                                            openAction: openInstalled,
-                                            onSelect: {
-                                                selectedAppDetail = SourceAppDetailSelection(app: entry.app, source: entry.source)
-                                            }
-                                        )
                                     }
-                                    .padding(.horizontal)
-                                }
-
-                                if flatEntries.isEmpty {
-                                    if displayMode == .updatable && !isFiltering {
-                                        noUpdatesView
-                                    } else {
-                                        noAppsView
-                                    }
-                                }
-                            }
-                            .padding(.vertical)
-                        } else {
-                            LazyVStack(spacing: 16) {
-                                ForEach(viewModel.sources, id: \.id) { item in
-                                    let apps = filteredApps(for: item)
-                                    AltStoreSourceSectionView(
-                                        item: item,
-                                        filteredApps: apps,
-                                        isFiltering: isFiltering,
-                                        isExpanded: expandedSources.contains(item.id),
-                                        onRefresh: { Task { await viewModel.refreshSource(item) } },
-                                        onInstall: install(app:),
-                                        installState: installState(for:),
-                                        onOpen: openInstalled,
-                                        onSelect: { app, source in
-                                            selectedAppDetail = SourceAppDetailSelection(app: app, source: source)
-                                        },
-                                        onRemove: { sourcePendingRemoval = item },
-                                        toggleExpanded: { toggleExpansion(for: item.id) }
+                                    .padding(.horizontal, 4)
+                                    LCSourceAppBanner(
+                                        app: entry.app,
+                                        source: entry.source,
+                                        installState: installState(for: entry.app),
+                                        installAction: install(app:),
+                                        openAction: openInstalled,
+                                        onSelect: {
+                                            selectedAppDetail = SourceAppDetailSelection(app: entry.app, source: entry.source)
+                                        }
                                     )
-                                    .padding(.horizontal)
-                                    .animation(.easeInOut, value: apps.count)
                                 }
+                                .padding(.horizontal)
+                            }
 
-                                if totalFilteredAppCount == 0 {
+                            if flatEntries.isEmpty {
+                                if displayMode == .updatable && !isFiltering {
+                                    noUpdatesView
+                                } else {
                                     noAppsView
                                 }
                             }
-                            .padding(.vertical)
                         }
+                        .padding(.vertical)
                     }
                     .softTopScrollEdge()
+                } else {
+                    groupedList
                 }
             }
             // Automatic drawer placement inside the navigation view so the
@@ -852,6 +855,42 @@ struct LCSourcesView: View {
         }
     }
     
+    /// Grouped mode is a List (the flat modes keep their
+    /// ScrollView) so source rows get native swipe actions:
+    /// hide from "all" and delete, like RyukSign.
+    private var groupedList: some View {
+        List {
+            ForEach(viewModel.sources, id: \.id) { item in
+                AltStoreSourceSectionView(
+                    item: item,
+                    filteredApps: filteredApps(for: item),
+                    isFiltering: isFiltering,
+                    isExpanded: expandedSources.contains(item.id),
+                    isHiddenFromAll: viewModel.isHiddenFromAll(item),
+                    onRefresh: { Task { await viewModel.refreshSource(item) } },
+                    onInstall: install(app:),
+                    installState: installState(for:),
+                    onOpen: openInstalled,
+                    onSelect: { app, source in
+                        selectedAppDetail = SourceAppDetailSelection(app: app, source: source)
+                    },
+                    onRemove: { sourcePendingRemoval = item },
+                    onToggleHiddenFromAll: { viewModel.toggleHiddenFromAll(item) },
+                    toggleExpanded: { toggleExpansion(for: item.id) }
+                )
+            }
+
+            if totalFilteredAppCount == 0 {
+                noAppsView
+                    .listRowInsets(EdgeInsets())
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+            }
+        }
+        .listStyle(.plain)
+        .softTopScrollEdge()
+    }
+
     private struct SourceAppDetailSelection {
         let app: AltStoreSourceApp
         let source: AltStoreSource
@@ -880,7 +919,10 @@ struct LCSourcesView: View {
     private var flatFilteredApps: [FlatSourceApp] {
         var entries: [FlatSourceApp] = []
         for item in viewModel.sources {
-            guard let source = item.source else { continue }
+            // Sources hidden from "all" stay out of both flat
+            // categories (all apps and updates), search included.
+            guard let source = item.source,
+                  !viewModel.isHiddenFromAll(item) else { continue }
             for app in filteredApps(for: item) {
                 entries.append(FlatSourceApp(app: app, source: source))
             }
@@ -1210,104 +1252,193 @@ private struct AltStoreSourceSectionView: View {
     let filteredApps: [AltStoreSourceApp]
     let isFiltering: Bool
     let isExpanded: Bool
+    let isHiddenFromAll: Bool
     let onRefresh: () -> Void
     let onInstall: (AltStoreSourceApp) -> Void
     let installState: (AltStoreSourceApp) -> LCSourceInstallState
     let onOpen: (LCAppModel) -> Void
     let onSelect: (AltStoreSourceApp, AltStoreSource) -> Void
     let onRemove: () -> Void
+    let onToggleHiddenFromAll: () -> Void
     let toggleExpanded: () -> Void
-    
+
+    /// Source introduction shown under the name (where RyukSign
+    /// shows the source URL): the declared description first,
+    /// then subtitle; GitHub repository sources carry the repo
+    /// description in both. Never the address.
+    private var introduction: String {
+        let candidates = [
+            item.source?.description,
+            item.source?.subtitle,
+            item.source?.apps.first?.subtitle,
+            item.source?.apps.first?.description
+        ]
+        for candidate in candidates {
+            if let text = candidate?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !text.isEmpty {
+                return text
+            }
+        }
+        if item.isLoading {
+            return "lc.sources.loading".loc
+        }
+        return "lc.sources.noDescription".loc
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .center, spacing: 12) {
-                Button(action: toggleExpanded) {
-                    HStack(spacing: 10) {
-                        Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                            .foregroundStyle(.secondary)
-                        SourceIconView(url: item.primaryIconURL)
-                            .frame(width: 36, height: 36)
-                            .clipShape(RoundedRectangle(cornerRadius: 8))
-                        Text(item.source?.name ?? item.displayName)
-                            .font(.system(.title2).bold())
-                    }
-                }
-                .buttonStyle(.plain)
-                Spacer()
-                if item.isLoading {
-                    ProgressView()
-                } else {
-                    Menu {
-                        Button("lc.sources.refresh".loc, systemImage: "arrow.clockwise", action: onRefresh)
-                        Button("lc.common.copy".loc, systemImage: "doc.on.doc") {
-                            UIPasteboard.general.string = item.url.absoluteString
-                        }
-                        Button("lc.sources.removeSource".loc, systemImage: "trash", role: .destructive, action: onRemove)
-                    } label: {
-                        Image(systemName: "ellipsis.circle")
-                            .imageScale(.large)
-                            .foregroundColor(.secondary)
-                    }
-                }
-            }
-            
-            if let subtitle = item.source?.subtitle, !subtitle.isEmpty {
-                Text(subtitle)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            } else if item.source == nil, let host = item.url.host {
-                Text(host)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            }
-            
+        Group {
+            headerRow
             if let error = item.error {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("lc.sources.section.error".loc)
-                        .font(.subheadline)
-                        .bold()
-                    Text(error)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                    Button("lc.sources.refresh".loc, action: onRefresh)
-                        .font(.footnote)
-                }
-                .padding()
-                .background(
-                    RoundedRectangle(cornerRadius: 18)
-                        .fill(Color(uiColor: UIColor.secondarySystemBackground))
-                )
+                errorRow(error)
             } else if let source = item.source, isExpanded || isFiltering {
-                VStack(spacing: 12) {
-                    ForEach(filteredApps[0..<min(50, filteredApps.count)]) { app in
-                        LCSourceAppBanner(
-                            app: app,
-                            source: source,
-                            installState: installState(app),
-                            installAction: onInstall,
-                            openAction: onOpen,
-                            onSelect: { onSelect(app, source) }
-                        )
-                    }
-                    if filteredApps.isEmpty {
-                        if source.apps.isEmpty || isFiltering {
-                            Text("lc.sources.section.noApps".loc)
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                    } else if filteredApps.count > 50 {
-                        Text("lc.sources.section.tooManyApps".loc)
+                ForEach(filteredApps[0..<min(50, filteredApps.count)]) { app in
+                    LCSourceAppBanner(
+                        app: app,
+                        source: source,
+                        installState: installState(app),
+                        installAction: onInstall,
+                        openAction: onOpen,
+                        onSelect: { onSelect(app, source) }
+                    )
+                    .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+                }
+                if filteredApps.isEmpty {
+                    if source.apps.isEmpty || isFiltering {
+                        Text("lc.sources.section.noApps".loc)
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity, alignment: .leading)
+                            .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+                            .listRowSeparator(.hidden)
+                            .listRowBackground(Color.clear)
                     }
+                } else if filteredApps.count > 50 {
+                    Text("lc.sources.section.tooManyApps".loc)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
                 }
             } else if item.isLoading {
                 ProgressView("lc.sources.loading".loc)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
             }
         }
+    }
+
+    /// RyukSign-style source row: 56pt icon, headline name with
+    /// the app count in a circular badge on its right, and the
+    /// source introduction as the subheadline underneath.
+    private var headerRow: some View {
+        HStack(spacing: 12) {
+            Button(action: toggleExpanded) {
+                HStack(spacing: 18) {
+                    SourceIconView(url: item.primaryIconURL)
+                        .frame(width: 56, height: 56)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text(item.source?.name ?? item.displayName)
+                                .font(.headline)
+                                .foregroundColor(.primary)
+                                .lineLimit(1)
+                            if let source = item.source {
+                                Text("\(source.apps.count)")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 6)
+                                    .frame(minWidth: 20, minHeight: 20)
+                                    .background(
+                                        Capsule()
+                                            .fill(Color(uiColor: .tertiarySystemFill))
+                                    )
+                            }
+                            if isHiddenFromAll {
+                                Image(systemName: "eye.slash")
+                                    .foregroundColor(.secondary)
+                                    .font(.caption2)
+                            }
+                        }
+                        Text(introduction)
+                            .font(.subheadline)
+                            .foregroundColor(.secondary)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                    }
+                    .padding(.vertical, 2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if item.isLoading {
+                ProgressView()
+            } else {
+                Menu {
+                    Button("lc.sources.refresh".loc, systemImage: "arrow.clockwise", action: onRefresh)
+                    Button("lc.common.copy".loc, systemImage: "doc.on.doc") {
+                        UIPasteboard.general.string = item.url.absoluteString
+                    }
+                    Button(
+                        isHiddenFromAll ? "lc.sources.showInAll".loc : "lc.sources.hideFromAll".loc,
+                        systemImage: isHiddenFromAll ? "eye" : "eye.slash",
+                        action: onToggleHiddenFromAll
+                    )
+                    Button("lc.sources.removeSource".loc, systemImage: "trash", role: .destructive, action: onRemove)
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .imageScale(.large)
+                        .foregroundColor(.secondary)
+                }
+            }
+        }
+        .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+        .listRowSeparator(.hidden)
+        .listRowBackground(Color.clear)
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            Button(role: .destructive, action: onRemove) {
+                Label("lc.common.remove".loc, systemImage: "trash")
+            }
+            Button(action: onToggleHiddenFromAll) {
+                Label(
+                    isHiddenFromAll ? "lc.sources.showInAll".loc : "lc.sources.hideFromAll".loc,
+                    systemImage: isHiddenFromAll ? "eye" : "eye.slash"
+                )
+            }
+            .tint(.orange)
+        }
+    }
+
+    private func errorRow(_ error: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("lc.sources.section.error".loc)
+                .font(.subheadline)
+                .bold()
+            Text(error)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            Button("lc.sources.refresh".loc, action: onRefresh)
+                .font(.footnote)
+        }
+        .padding()
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 18)
+                .fill(Color(uiColor: UIColor.secondarySystemBackground))
+        )
+        .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+        .listRowSeparator(.hidden)
+        .listRowBackground(Color.clear)
     }
 }
 
