@@ -647,72 +647,195 @@ extension Color {
     }
 }
 
-/// Icon-derived tint for source app cards: the single dynamic
-/// color source for every display mode and the detail page.
-/// Declared app/source tintColor used to win where present, so
-/// the same app colored by its source's tint in grouped mode
-/// but by its icon average in the flat/updatable lists (where
-/// GitHub repository sources, which declare no tint, dominate)
-/// — three categories, different colors. Now the icon's
-/// average color always wins and a declared tint is only the
-/// fallback while the icon loads or if it fails, so one app is
-/// one color everywhere. The card still runs it through
-/// normalizedCardColor. Results are cached per icon URL for
-/// the process lifetime, with a synchronous lookup so a card
-/// recreated by switching categories starts on the cached
-/// color instead of flashing native.
+extension UIImage {
+    /// Dominant color of an app icon, for dynamic card tinting.
+    ///
+    /// A 1x1 average (the previous approach) mixes the glyph with
+    /// the icon's large white/transparent background and washes
+    /// most icons out to a pale tint. Instead sample the icon at
+    /// 64x64, drop pixels that carry no brand color — transparent
+    /// (alpha < 0.4), near-black (brightness < 0.06), near-white
+    /// (brightness > 0.94 with saturation < 0.18) and low-saturation
+    /// grays (saturation < 0.12) — then vote by hue: each remaining
+    /// pixel weighs alpha * saturation^1.35 (so a saturated glyph
+    /// beats a large pastel wash, while a large saturated field
+    /// still beats a small accent), mildly penalized when very
+    /// bright or very dark. The winning 10-degree hue bin (smoothed
+    /// with its neighbors, so gradients vote together) defines a
+    /// ±30-degree cluster; the result is that cluster's weighted
+    /// RGB average, i.e. close to the icon's own main color rather
+    /// than an average of everything in it. Icons with essentially
+    /// no chromatic pixels (< 1% of the opaque area: black/white/
+    /// gray icons) return a neutral mid gray.
+    func lcDominantIconColor() -> UIColor? {
+        guard let cgImage else {
+            return nil
+        }
+        let side = 64
+        var pixelData = [UInt8](repeating: 0, count: side * side * 4)
+        guard let context = CGContext(
+            data: &pixelData,
+            width: side,
+            height: side,
+            bitsPerComponent: 8,
+            bytesPerRow: side * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return nil
+        }
+        context.interpolationQuality = .medium
+        context.draw(cgImage, in: CGRect(x: 0, y: 0, width: side, height: side))
+
+        struct Sample {
+            let red: Double
+            let green: Double
+            let blue: Double
+            let hue: Double
+            let weight: Double
+        }
+        var samples: [Sample] = []
+        samples.reserveCapacity(side * side)
+        let binCount = 36
+        var bins = [Double](repeating: 0, count: binCount)
+        var opaqueArea = 0.0
+        var chromaticArea = 0.0
+
+        for offset in stride(from: 0, to: pixelData.count, by: 4) {
+            let alpha = Double(pixelData[offset + 3]) / 255
+            guard alpha >= 0.4 else {
+                continue
+            }
+            opaqueArea += alpha
+            // Un-premultiply so semi-transparent edge pixels keep
+            // their real color instead of darkening toward black.
+            let red = min(Double(pixelData[offset]) / 255 / alpha, 1)
+            let green = min(Double(pixelData[offset + 1]) / 255 / alpha, 1)
+            let blue = min(Double(pixelData[offset + 2]) / 255 / alpha, 1)
+            let maxComponent = max(red, green, blue)
+            let minComponent = min(red, green, blue)
+            let delta = maxComponent - minComponent
+            let brightness = maxComponent
+            let saturation = maxComponent == 0 ? 0 : delta / maxComponent
+            guard brightness >= 0.06,
+                  !(brightness > 0.94 && saturation < 0.18),
+                  saturation >= 0.12 else {
+                continue
+            }
+            var hue: Double
+            if delta == 0 {
+                hue = 0
+            } else if maxComponent == red {
+                hue = (green - blue) / delta
+                if hue < 0 { hue += 6 }
+            } else if maxComponent == green {
+                hue = (blue - red) / delta + 2
+            } else {
+                hue = (red - green) / delta + 4
+            }
+            hue /= 6
+
+            let brightPenalty = brightness > 0.85
+                ? max(0.35, 1 - (brightness - 0.85) * 3)
+                : 1
+            let darkFactor = min(1, 0.45 + brightness)
+            let weight = alpha * pow(saturation, 1.35) * brightPenalty * darkFactor
+            samples.append(Sample(
+                red: red, green: green, blue: blue, hue: hue, weight: weight
+            ))
+            chromaticArea += alpha
+            bins[min(Int(hue * Double(binCount)), binCount - 1)] += weight
+        }
+
+        guard opaqueArea > 0 else {
+            return nil
+        }
+        guard !samples.isEmpty, chromaticArea / opaqueArea >= 0.01 else {
+            return UIColor(white: 0.52, alpha: 1)
+        }
+
+        // Smooth each bin with its neighbors so a gradient spread
+        // over adjacent hues still wins as one cluster.
+        var winningBin = 0
+        var winningWeight = -1.0
+        for bin in 0..<binCount {
+            let smoothed = bins[bin]
+                + 0.5 * bins[(bin + binCount - 1) % binCount]
+                + 0.5 * bins[(bin + 1) % binCount]
+            if smoothed > winningWeight {
+                winningWeight = smoothed
+                winningBin = bin
+            }
+        }
+        let centerHue = (Double(winningBin) + 0.5) / Double(binCount)
+
+        var totalWeight = 0.0
+        var redSum = 0.0
+        var greenSum = 0.0
+        var blueSum = 0.0
+        for sample in samples {
+            let hueDistance = abs(sample.hue - centerHue)
+            guard min(hueDistance, 1 - hueDistance) <= 1.0 / 12 else {
+                continue
+            }
+            totalWeight += sample.weight
+            redSum += sample.red * sample.weight
+            greenSum += sample.green * sample.weight
+            blueSum += sample.blue * sample.weight
+        }
+        guard totalWeight > 0 else {
+            return UIColor(white: 0.52, alpha: 1)
+        }
+        return UIColor(
+            red: redSum / totalWeight,
+            green: greenSum / totalWeight,
+            blue: blueSum / totalWeight,
+            alpha: 1
+        )
+    }
+}
+
+/// Icon-derived tint for source app cards, the fallback when
+/// neither the app nor its source declares a tintColor
+/// (GitHub repository sources declare none, which is why the
+/// flat/updatable lists — dominated by them — used to show
+/// native card colors while grouped mode showed tint colors).
+/// Declared tintColor always wins; this dominant-color
+/// extraction (see lcDominantIconColor) only fills the gap,
+/// with the same priority in every category and on the
+/// detail page, so one app is one color everywhere. The card
+/// still runs it through normalizedCardColor. Results are
+/// cached per icon URL for the process lifetime, with a
+/// synchronous lookup so a card recreated by switching
+/// categories starts on the cached color instead of flashing
+/// native. The cache key carries an algorithm version so
+/// colors extracted by an older algorithm are never reused.
 enum LCSourceIconColor {
-    private static let cache = NSCache<NSURL, UIColor>()
+    private static let cache = NSCache<NSString, UIColor>()
+    private static let cacheVersion = "dominant-v2"
+
+    private static func cacheKey(for url: URL) -> NSString {
+        "\(cacheVersion):\(url.absoluteString)" as NSString
+    }
 
     static func cachedColor(for url: URL?) -> Color? {
-        guard let url, let cached = cache.object(forKey: url as NSURL) else {
+        guard let url, let cached = cache.object(forKey: cacheKey(for: url)) else {
             return nil
         }
         return Color(uiColor: cached)
     }
 
     static func color(for url: URL) async -> Color? {
-        if let cached = cache.object(forKey: url as NSURL) {
+        if let cached = cache.object(forKey: cacheKey(for: url)) {
             return Color(uiColor: cached)
         }
         guard let (data, _) = try? await URLSession.shared.data(from: url),
               let image = UIImage(data: data),
-              let color = averageColor(of: image) else {
+              let color = image.lcDominantIconColor() else {
             return nil
         }
-        cache.setObject(color, forKey: url as NSURL)
+        cache.setObject(color, forKey: cacheKey(for: url))
         return Color(uiColor: color)
-    }
-
-    /// 1x1 average, un-premultiplied so transparent icon corners
-    /// do not drag the color toward black.
-    private static func averageColor(of image: UIImage) -> UIColor? {
-        guard let cgImage = image.cgImage else {
-            return nil
-        }
-        var pixelData = [UInt8](repeating: 0, count: 4)
-        guard let context = CGContext(
-            data: &pixelData,
-            width: 1,
-            height: 1,
-            bitsPerComponent: 8,
-            bytesPerRow: 4,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else {
-            return nil
-        }
-        context.draw(cgImage, in: CGRect(x: 0, y: 0, width: 1, height: 1))
-        let alpha = CGFloat(pixelData[3]) / 255
-        guard alpha > 0.01 else {
-            return nil
-        }
-        return UIColor(
-            red: min(CGFloat(pixelData[0]) / 255 / alpha, 1),
-            green: min(CGFloat(pixelData[1]) / 255 / alpha, 1),
-            blue: min(CGFloat(pixelData[2]) / 255 / alpha, 1),
-            alpha: 1
-        )
     }
 }
 

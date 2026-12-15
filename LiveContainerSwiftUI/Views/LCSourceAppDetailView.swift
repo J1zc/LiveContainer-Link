@@ -34,19 +34,19 @@ struct LCSourceAppDetailView: View {
     @State private var selectedScreenshotIndex = 0
     @State private var isScreenshotPreviewPresented = false
 
-    /// Icon-derived tint (see LCSourceIconColor), matching the
-    /// list card in every display mode.
+    /// Icon-derived tint (see LCSourceIconColor), fallback
+    /// matching the list card in every display mode.
     @State private var iconColor: Color?
 
-    /// Tint only while dynamic colors are on: the icon's
-    /// average color first, declared app/source tint only as
-    /// fallback — same priority as the list card, so the
+    /// Tint only while dynamic colors are on: declared
+    /// app/source tintColor first, icon dominant color only
+    /// as fallback — same priority as the list card, so the
     /// detail page matches the card it was opened from. Nil
     /// when off: buttons then use native iOS colors instead
     /// of the old fixed-blue FontColor fallback.
     private var primaryColor: Color? {
         guard dynamicColors else { return nil }
-        return iconColor ?? app.tintColor ?? source.tintColor
+        return app.tintColor ?? source.tintColor ?? iconColor
     }
 
     private var latestVersion: AltStoreSourceAppVersion? {
@@ -110,7 +110,9 @@ struct LCSourceAppDetailView: View {
         }
         .softTopScrollEdge()
         .task(id: "\(app.iconURL?.absoluteString ?? "")-\(dynamicColors)") {
-            guard dynamicColors, let iconURL = app.iconURL else {
+            guard dynamicColors,
+                  app.tintColor == nil, source.tintColor == nil,
+                  let iconURL = app.iconURL else {
                 return
             }
             iconColor = LCSourceIconColor.cachedColor(for: iconURL)

@@ -655,8 +655,8 @@
 }
 
 - (UIColor*)cachedColor {
-    if(_info[@"cachedColor"] != nil) {
-        NSData *colorData = _info[@"cachedColor"];
+    if(_info[@"cachedColorV2"] != nil) {
+        NSData *colorData = _info[@"cachedColorV2"];
         NSError* error;
         UIColor *color = [NSKeyedUnarchiver unarchivedObjectOfClass:UIColor.class fromData:colorData error:&error];
         if (!error) {
@@ -672,11 +672,11 @@
 
 - (void)setCachedColor:(UIColor*) color {
     if(color == nil) {
-        _info[@"cachedColor"] = nil;
+        _info[@"cachedColorV2"] = nil;
     } else {
         NSError* error;
         NSData *colorData = [NSKeyedArchiver archivedDataWithRootObject:color requiringSecureCoding:YES error:&error];
-        [_info setObject:colorData forKey:@"cachedColor"];
+        [_info setObject:colorData forKey:@"cachedColorV2"];
         if(error) {
             NSLog(@"[LC] failed to set color %@", error);
         }
@@ -686,8 +686,8 @@
 }
 
 - (UIColor*)cachedColorDark {
-    if(_info[@"cachedColorDark"] != nil) {
-        NSData *colorData = _info[@"cachedColorDark"];
+    if(_info[@"cachedColorDarkV2"] != nil) {
+        NSData *colorData = _info[@"cachedColorDarkV2"];
         NSError* error;
         UIColor *color = [NSKeyedUnarchiver unarchivedObjectOfClass:UIColor.class fromData:colorData error:&error];
         if (!error) {
@@ -703,11 +703,11 @@
 
 - (void)setCachedColorDark:(UIColor*)color {
     if(color == nil) {
-        _info[@"cachedColorDark"] = nil;
+        _info[@"cachedColorDarkV2"] = nil;
     } else {
         NSError* error;
         NSData *colorData = [NSKeyedArchiver archivedDataWithRootObject:color requiringSecureCoding:YES error:&error];
-        [_info setObject:colorData forKey:@"cachedColorDark"];
+        [_info setObject:colorData forKey:@"cachedColorDarkV2"];
         if(error) {
             NSLog(@"[LC] failed to set color %@", error);
         }

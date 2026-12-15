@@ -1350,22 +1350,23 @@ private struct LCSourceAppBanner: View {
 
     @AppStorage("dynamicColors", store: LCUtils.appGroupUserDefault) private var dynamicColors = true
     @Environment(\.colorScheme) var colorScheme
-    /// Icon-derived tint (see LCSourceIconColor), the one color
-    /// source for grouped, all-apps and updatable modes alike.
+    /// Icon-derived tint (see LCSourceIconColor), fallback for
+    /// apps/sources that declare no tintColor.
     @State private var iconColor: Color?
 
-    /// Tint while dynamic colors are on: the icon's average
-    /// color first, declared app/source tint only as fallback
-    /// while the icon loads or if it fails — the same priority
-    /// in every category and on the detail page, so one app is
-    /// one color everywhere. Nil when the setting is off
+    /// Tint while dynamic colors are on: the declared
+    /// app/source tintColor first (the original, correct
+    /// colors), the icon's dominant color only when neither
+    /// declares one — the same priority in every category and
+    /// on the detail page, so one app is one color everywhere.
+    /// Nil when the setting is off
     /// (native iOS card color, light/dark adaptive). The old
     /// FontColor/AppBannerBG blue fallback stays gone
     /// (FontColor is a fixed #66B1FF with no dark variant,
     /// which made every card blue regardless of the toggle).
     private var primaryColor: Color? {
         guard dynamicColors else { return nil }
-        return iconColor ?? app.tintColor ?? source.tintColor
+        return app.tintColor ?? source.tintColor ?? iconColor
     }
 
     /// Card background color normalized away from the system
@@ -1482,7 +1483,11 @@ private struct LCSourceAppBanner: View {
                 .fill(backgroundColor)
         }
         .task(id: "\(app.iconURL?.absoluteString ?? "")-\(dynamicColors)") {
-            guard dynamicColors, let iconURL = app.iconURL else {
+            // Declared tint wins; only fetch the icon color when
+            // neither app nor source declares one.
+            guard dynamicColors,
+                  app.tintColor == nil, source.tintColor == nil,
+                  let iconURL = app.iconURL else {
                 return
             }
             if let loaded = await LCSourceIconColor.color(for: iconURL) {
