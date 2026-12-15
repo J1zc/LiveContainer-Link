@@ -1,0 +1,22 @@
+workflows:
+  ios-unsigned:
+    name: ios-unsigned
+    instance_type: mac_mini_m2
+    max_build_duration: 120
+    environment:
+      xcode: latest
+      vars:
+        scheme: LiveContainer
+        archive_path: archive
+    scripts:
+      - name: Init submodules
+        script: git submodule update --init --recursive
+      - name: Archive
+        script: |
+          xcodebuild archive -archivePath "$archive_path" -scheme LiveContainer -project LiveContainer.xcodeproj -sdk iphoneos -arch arm64 -configuration Release
+      - name: Create IPA
+        script: |
+          brew install wget ldid || true
+          sh .github/build_github.sh
+    artifacts:
+      - LiveContainer.ipa
