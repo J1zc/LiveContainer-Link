@@ -50,7 +50,6 @@ struct LCAppGridCell: View {
     var onDragChanged: ((CGPoint) -> Void)? = nil
     var onDragEnded: (() -> Void)? = nil
 
-    @Environment(\.colorScheme) private var colorScheme
     @State private var exportDocument = LCIconExportDocument(data: Data())
     @State private var exportFileName = "Icon"
     @State private var exportPresented = false
@@ -165,49 +164,21 @@ struct LCAppGridCell: View {
             image.contextMenu {
                 contextMenuContent
             } preview: {
-                // Only the icon itself grows on long press: no name,
-                // no translucent card behind it. 1.25x matches the
-                // home screen's modest lift (60pt icon -> 75pt);
-                // 1.8x dwarfed the menu.
-                let previewSize = iconSize * 1.25
-                let cornerRadius = previewSize * IconImageView.cornerRadiusRatio
-                let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                let isDark = colorScheme == .dark
-                // In dark mode the clear background shape makes the
-                // system draw its preview-platter edge highlight
-                // around the whole squircle, visible as bright lines
-                // down both sides (in light mode the sides blend into
-                // the backdrop and only the top/bottom specular
-                // shows). Dropping the background shape in dark mode
-                // lets the platter follow the icon's own silhouette;
-                // the hairline inset stroke covers any remaining side
-                // specular at the very edge. Light mode keeps the
-                // exact previous rendering.
-                Group {
-                    if isDark {
-                        IconImageView(icon: icon)
-                            .frame(width: previewSize, height: previewSize)
-                            .clipShape(shape)
-                            .contentShape(shape)
-                    } else {
-                        IconImageView(icon: icon)
-                            .frame(width: previewSize, height: previewSize)
-                            .clipShape(shape)
-                            .contentShape(shape)
-                            .background(Color.clear, in: shape)
-                    }
-                }
-                .overlay {
-                    if isDark {
-                        shape.strokeBorder(Color.black.opacity(0.18), lineWidth: 1)
-                    }
-                }
-                .shadow(
-                    color: .black.opacity(isDark ? 0.4 : 0.25),
-                    radius: isDark ? 10 : 12,
-                    x: 0,
-                    y: isDark ? 5 : 6
-                )
+                // Only the icon itself grows on long press: no
+                // name, no card behind it. 1.25x matches the home
+                // screen's modest lift (60pt icon -> 75pt); 1.8x
+                // dwarfed the menu. The preview is exactly the
+                // grid icon view scaled up — IconImageView
+                // already clips to the icon corner shape, and
+                // adding an outer clipShape/contentShape/
+                // background shape on top made the system wrap
+                // it in its own rounder preview-platter mask, so
+                // the lifted icon looked circular instead of
+                // like the grid icon. No extra shape, stroke or
+                // shadow here: the platter follows the icon's
+                // own silhouette.
+                IconImageView(icon: icon)
+                    .frame(width: iconSize * 1.25, height: iconSize * 1.25)
             }
         } else {
             image.contextMenu {
@@ -391,7 +362,7 @@ struct LCAppSkeletonGridCell: View {
 
     var body: some View {
         VStack(spacing: 6) {
-            RoundedRectangle(cornerRadius: iconSize * IconImageView.cornerRadiusRatio, style: .continuous)
+            RoundedRectangle(cornerRadius: iconSize * IconImageView.cornerRadiusRatio)
                 .fill(Color.gray.opacity(0.3))
                 .frame(width: iconSize, height: iconSize)
             RoundedRectangle(cornerRadius: 4)

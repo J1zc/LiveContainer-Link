@@ -34,18 +34,19 @@ struct LCSourceAppDetailView: View {
     @State private var selectedScreenshotIndex = 0
     @State private var isScreenshotPreviewPresented = false
 
-    /// Icon-derived tint, loaded when neither the app nor the
-    /// source declares one (see LCSourceIconColor), matching the
+    /// Icon-derived tint (see LCSourceIconColor), matching the
     /// list card in every display mode.
     @State private var iconColor: Color?
 
-    /// Tint only while dynamic colors are on: declared app/source
-    /// tint first, then the icon's average color. Nil when off:
-    /// buttons then use native iOS colors instead of the old
-    /// fixed-blue FontColor fallback.
+    /// Tint only while dynamic colors are on: the icon's
+    /// average color first, declared app/source tint only as
+    /// fallback — same priority as the list card, so the
+    /// detail page matches the card it was opened from. Nil
+    /// when off: buttons then use native iOS colors instead
+    /// of the old fixed-blue FontColor fallback.
     private var primaryColor: Color? {
         guard dynamicColors else { return nil }
-        return app.tintColor ?? source.tintColor ?? iconColor
+        return iconColor ?? app.tintColor ?? source.tintColor
     }
 
     private var latestVersion: AltStoreSourceAppVersion? {
@@ -109,12 +110,13 @@ struct LCSourceAppDetailView: View {
         }
         .softTopScrollEdge()
         .task(id: "\(app.iconURL?.absoluteString ?? "")-\(dynamicColors)") {
-            guard dynamicColors,
-                  app.tintColor == nil, source.tintColor == nil,
-                  let iconURL = app.iconURL else {
+            guard dynamicColors, let iconURL = app.iconURL else {
                 return
             }
-            iconColor = await LCSourceIconColor.color(for: iconURL)
+            iconColor = LCSourceIconColor.cachedColor(for: iconURL)
+            if let loaded = await LCSourceIconColor.color(for: iconURL) {
+                iconColor = loaded
+            }
         }
         .navigationTitle(app.name)
         .navigationBarTitleDisplayMode(.inline)

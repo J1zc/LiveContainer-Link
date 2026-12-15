@@ -247,15 +247,15 @@ private class SizedHostingController<Content: View>: UIHostingController<Content
 }
 
 struct IconImageView: View {
-    /// App-icon corner radius as a fraction of the icon size,
-    /// matching the system home screen squircle (~13.4pt on a
-    /// 60pt icon). The old 0.2667 was visibly rounder than the
-    /// baked-in corners of system-style icons, most obvious in
-    /// the long-press preview next to normal grid icons. Every
-    /// icon-shaped clip (grid, preview, placeholder, drag wash)
-    /// derives from this one value so they stay identical at
-    /// any scale.
-    static let cornerRadiusRatio: CGFloat = 0.2237
+    /// App-icon corner radius as a fraction of the icon size.
+    /// Bundle icons carry their corners baked in at about this
+    /// ratio, so clipping tighter (a system-squircle 0.2237
+    /// was tried) exposes the image's white corner pixels as a
+    /// pale rim in the grid. Every icon-shaped clip (grid,
+    /// preview, placeholder, drag wash) derives from this one
+    /// value so they stay identical at any scale; the
+    /// long-press preview is just this view scaled up.
+    static let cornerRadiusRatio: CGFloat = 0.2667
 
     var icon: UIImage
     

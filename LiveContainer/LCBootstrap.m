@@ -1,6 +1,7 @@
 #import "FoundationPrivate.h"
 #import "LCMachOUtils.h"
 #import "LCSharedUtils.h"
+#import "LCFloatingReturn.h"
 #import "UIKitPrivate.h"
 #import "utils.h"
 
@@ -722,6 +723,16 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
         NSLog(@"[LCBootstrap] %@", appError);
         *path = oldPath;
         return appError;
+    }
+
+    // Built-in floating return button, implemented in our own source
+    // (LiveContainerShared) rather than injected via TweakLoader, so it
+    // also appears for guests that opt out of TweakLoader. Classic mode
+    // runs the guest in this process; multitask runs it in the
+    // LiveProcess extension process, which links the same framework and
+    // reaches this same call.
+    if(!isSideStore) {
+        LCFloatingReturnInstall();
     }
 
     // Go!

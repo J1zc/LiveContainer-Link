@@ -150,11 +150,19 @@ enum LCSourceInstallState {
 
 enum LCVersionCompare {
     /// Compares two version strings by their dotted numeric core
-    /// ("1.10" > "1.9", "1.2" == "1.2.0", leading "v" ignored).
-    /// Returns nil when the strings cannot be compared reliably:
-    /// no numeric core ("Unknown", "?"), or equal cores with
-    /// differing suffixes ("2.0-beta" vs "2.0") — callers treat
-    /// nil as "show update" rather than risk hiding it.
+    /// ("1.10" > "1.9", "1.2" == "1.2.0"). The core is extracted
+    /// from wherever it sits, so tag spellings like "v3.0.10",
+    /// "release-3.0.10" and "3.0.10-release" all match an
+    /// installed "3.0.10" — previously the differing suffix made
+    /// equal cores uncomparable and the app showed "update"
+    /// forever right after installing that very version. Equal
+    /// cores only differ when one side is a prerelease
+    /// ("2.0-beta" < "2.0"); build/revision suffixes and
+    /// parenthetical build numbers are ignored. Returns nil
+    /// when either side has no numeric core ("Unknown", "?",
+    /// commit hash) — callers treat nil as "show update" rather
+    /// than risk hiding it, except a hash latest version, which
+    /// hasComparableCore screens out before comparing.
     static func compare(_ lhs: String, _ rhs: String) -> ComparisonResult? {
         guard let left = parse(lhs), let right = parse(rhs) else {
             return nil
@@ -170,7 +178,25 @@ enum LCVersionCompare {
         if left.suffix == right.suffix {
             return .orderedSame
         }
-        return nil
+        switch (left.prereleaseRank, right.prereleaseRank) {
+        case (nil, nil):
+            // Same core, only build/release suffixes differ.
+            return .orderedSame
+        case (_?, nil):
+            return .orderedAscending
+        case (nil, _?):
+            return .orderedDescending
+        case let (leftRank?, rightRank?):
+            if leftRank != rightRank {
+                return leftRank < rightRank ? .orderedAscending : .orderedDescending
+            }
+            let leftNumber = left.suffixNumber
+            let rightNumber = right.suffixNumber
+            if leftNumber != rightNumber {
+                return leftNumber < rightNumber ? .orderedAscending : .orderedDescending
+            }
+            return .orderedSame
+        }
     }
 
     /// Whether a version string carries a numeric core that can be
@@ -196,34 +222,88 @@ enum LCVersionCompare {
         return parse(version) != nil
     }
 
-    private static func parse(_ version: String) -> (core: [Int], suffix: String)? {
+    private struct ParsedVersion {
+        let core: [Int]
+        let suffix: String
+        /// Non-nil for prerelease suffixes, ordered
+        /// alpha < beta < rc/preview < other prerelease markers.
+        let prereleaseRank: Int?
+        /// First number inside the suffix ("beta2" -> 2), for
+        /// ordering two prereleases of the same rank.
+        let suffixNumber: Int
+    }
+
+    private static func parse(_ version: String) -> ParsedVersion? {
         var text = version.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if text.hasPrefix("v"), text.dropFirst().first?.isNumber == true {
-            text = String(text.dropFirst())
+        // A bare commit hash has no ordering; without this guard
+        // extracting the core would invent one from its digits.
+        if text.count >= 7, text.count <= 64,
+           text.allSatisfy({ $0.isHexDigit }),
+           text.contains(where: { $0.isLetter }) {
+            return nil
         }
-        // Build metadata does not affect precedence.
+        // Parenthetical build numbers ("3.0.10 (123)") and build
+        // metadata ("3.0.10+123") do not affect precedence.
+        while let open = text.firstIndex(of: "("),
+              let close = text[open...].firstIndex(of: ")") {
+            text.removeSubrange(open...close)
+        }
         if let plusIndex = text.firstIndex(of: "+") {
             text = String(text[..<plusIndex])
         }
+        text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        // The numeric core may sit behind a tag prefix
+        // ("v3.0.10", "release-3.0.10"); start parsing at its
+        // first digit. A lone number glued to a word ("app3")
+        // is not a version, so a prefixed core must be dotted.
+        guard let firstDigit = text.firstIndex(where: { $0.isNumber }) else {
+            return nil
+        }
+        let hasPrefix = firstDigit != text.startIndex
+        let body = String(text[firstDigit...])
         var core: [Int] = []
         var suffix = ""
-        for component in text.split(separator: ".", omittingEmptySubsequences: false) {
-            if suffix.isEmpty, let number = Int(component), number >= 0 {
-                core.append(number)
-            } else if suffix.isEmpty, let number = Int(component.prefix(while: { $0.isNumber })),
-                      !component.prefix(while: { $0.isNumber }).isEmpty {
+        for component in body.split(separator: ".", omittingEmptySubsequences: false) {
+            let digits = component.prefix(while: { $0.isNumber })
+            if suffix.isEmpty, !digits.isEmpty, let number = Int(digits) {
                 // "1.2beta" / "1.2-rc1": numeric part joins the
                 // core, the rest becomes the suffix.
                 core.append(number)
-                suffix = String(component.dropFirst(String(number).count))
+                suffix = String(component.dropFirst(digits.count))
             } else {
                 suffix += (suffix.isEmpty ? "" : ".") + component
             }
         }
-        guard !core.isEmpty else {
+        guard !core.isEmpty, !hasPrefix || core.count > 1 else {
             return nil
         }
-        return (core, suffix)
+        suffix = suffix.trimmingCharacters(in: CharacterSet(charactersIn: "-._ "))
+        // A purely numeric suffix is a build/revision number
+        // ("3.0.10-1"); the installed copy rarely reports it, so
+        // counting it would pin the app in "update" forever.
+        if !suffix.isEmpty, suffix.allSatisfy({ $0.isNumber }) {
+            suffix = ""
+        }
+        let rank: Int?
+        if suffix.contains("alpha") {
+            rank = 0
+        } else if suffix.contains("beta") {
+            rank = 1
+        } else if suffix.contains("rc") || suffix.contains("preview") {
+            rank = 2
+        } else if ["pre", "dev", "nightly", "snapshot", "canary", "testflight"]
+            .contains(where: { suffix.contains($0) }) {
+            rank = 1
+        } else {
+            rank = nil
+        }
+        let suffixDigits = suffix.drop(while: { !$0.isNumber }).prefix(while: { $0.isNumber })
+        return ParsedVersion(
+            core: core,
+            suffix: suffix,
+            prereleaseRank: rank,
+            suffixNumber: Int(suffixDigits) ?? 0
+        )
     }
 }
 
@@ -567,17 +647,29 @@ extension Color {
     }
 }
 
-/// Icon-derived tint for source app cards whose app/source
-/// declares no tintColor. Dynamic colors used to read only the
-/// declared tint, so sources without one (most GitHub repository
-/// sources, which dominate the flat "all apps" / "updatable"
-/// lists) always rendered native-colored while grouped sources
-/// with a declared tint were colored. Falling back to the icon's
-/// average color makes every display mode behave the same; the
-/// card still runs it through normalizedCardColor. Results are
-/// cached per icon URL for the process lifetime.
+/// Icon-derived tint for source app cards: the single dynamic
+/// color source for every display mode and the detail page.
+/// Declared app/source tintColor used to win where present, so
+/// the same app colored by its source's tint in grouped mode
+/// but by its icon average in the flat/updatable lists (where
+/// GitHub repository sources, which declare no tint, dominate)
+/// — three categories, different colors. Now the icon's
+/// average color always wins and a declared tint is only the
+/// fallback while the icon loads or if it fails, so one app is
+/// one color everywhere. The card still runs it through
+/// normalizedCardColor. Results are cached per icon URL for
+/// the process lifetime, with a synchronous lookup so a card
+/// recreated by switching categories starts on the cached
+/// color instead of flashing native.
 enum LCSourceIconColor {
     private static let cache = NSCache<NSURL, UIColor>()
+
+    static func cachedColor(for url: URL?) -> Color? {
+        guard let url, let cached = cache.object(forKey: url as NSURL) else {
+            return nil
+        }
+        return Color(uiColor: cached)
+    }
 
     static func color(for url: URL) async -> Color? {
         if let cached = cache.object(forKey: url as NSURL) {

@@ -445,13 +445,13 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     /// mode like any other blank area.
     private func emptySlotCell(editing: Bool) -> some View {
         VStack(spacing: 6) {
-            RoundedRectangle(cornerRadius: gridIconSize * IconImageView.cornerRadiusRatio, style: .continuous)
+            RoundedRectangle(cornerRadius: gridIconSize * IconImageView.cornerRadiusRatio)
                 .strokeBorder(
                     Color.secondary.opacity(editing ? 0.35 : 0),
                     style: StrokeStyle(lineWidth: 1, dash: [4, 3])
                 )
                 .background(
-                    RoundedRectangle(cornerRadius: gridIconSize * IconImageView.cornerRadiusRatio, style: .continuous)
+                    RoundedRectangle(cornerRadius: gridIconSize * IconImageView.cornerRadiusRatio)
                         .fill(Color.secondary.opacity(editing ? 0.08 : 0))
                 )
                 .frame(width: gridIconSize, height: gridIconSize)

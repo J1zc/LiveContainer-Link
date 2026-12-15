@@ -1086,6 +1086,35 @@ private struct ManageSourcesSheet: View {
         NavigationView {
             List {
                 Section {
+                    VStack(alignment: .leading, spacing: 12) {
+                        TextField("https://example.com/source.json", text: $manualSourceValue)
+                            .textContentType(.URL)
+                            .keyboardType(.URL)
+                            .autocapitalization(.none)
+                            .disableAutocorrection(true)
+                            .focused($isManualFieldFocused)
+                        
+                        Button {
+                            attemptManualAdd()
+                        } label: {
+                            if isAddingManual {
+                                ProgressView()
+                                    .frame(maxWidth: .infinity)
+                            } else {
+                                Text("lc.sources.addSource".loc)
+                                    .frame(maxWidth: .infinity)
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(manualSourceValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isAddingManual)
+                    }
+                    .padding(.vertical, 4)
+                } header: {
+                    Text("lc.sources.manage.manual".loc)
+                } footer: {
+                    Text("lc.sources.manage.manual.footer".loc)
+                }
+                Section {
                     if viewModel.sources.isEmpty {
                         Text("lc.sources.empty".loc)
                             .foregroundStyle(.secondary)
@@ -1115,36 +1144,6 @@ private struct ManageSourcesSheet: View {
                     }
                 } header: {
                     Text("lc.sources.manage.current".loc)
-                }
-                
-                Section {
-                    VStack(alignment: .leading, spacing: 12) {
-                        TextField("https://example.com/source.json", text: $manualSourceValue)
-                            .textContentType(.URL)
-                            .keyboardType(.URL)
-                            .autocapitalization(.none)
-                            .disableAutocorrection(true)
-                            .focused($isManualFieldFocused)
-                        
-                        Button {
-                            attemptManualAdd()
-                        } label: {
-                            if isAddingManual {
-                                ProgressView()
-                                    .frame(maxWidth: .infinity)
-                            } else {
-                                Text("lc.sources.addSource".loc)
-                                    .frame(maxWidth: .infinity)
-                            }
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(manualSourceValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isAddingManual)
-                    }
-                    .padding(.vertical, 4)
-                } header: {
-                    Text("lc.sources.manage.manual".loc)
-                } footer: {
-                    Text("lc.sources.manage.manual.footer".loc)
                 }
             }
             .listStyle(.insetGrouped)
@@ -1330,23 +1329,43 @@ private struct LCSourceAppBanner: View {
         }
     }
     
+    init(
+        app: AltStoreSourceApp,
+        source: AltStoreSource,
+        installState: LCSourceInstallState,
+        installAction: @escaping (AltStoreSourceApp) -> Void,
+        openAction: @escaping (LCAppModel) -> Void,
+        onSelect: @escaping () -> Void
+    ) {
+        self.app = app
+        self.source = source
+        self.installState = installState
+        self.installAction = installAction
+        self.openAction = openAction
+        self.onSelect = onSelect
+        // Seed from the icon-color cache so switching display
+        // mode recreates the card already on its color.
+        _iconColor = State(initialValue: LCSourceIconColor.cachedColor(for: app.iconURL))
+    }
+
     @AppStorage("dynamicColors", store: LCUtils.appGroupUserDefault) private var dynamicColors = true
     @Environment(\.colorScheme) var colorScheme
-    /// Icon-derived tint, loaded when neither the app nor the
-    /// source declares one (see LCSourceIconColor).
+    /// Icon-derived tint (see LCSourceIconColor), the one color
+    /// source for grouped, all-apps and updatable modes alike.
     @State private var iconColor: Color?
 
-    /// Tint while dynamic colors are on: declared app/source tint
-    /// first, then the icon's average color. Nil when the setting
-    /// is off (native iOS card color, light/dark adaptive) or the
-    /// icon color has not loaded yet. The old FontColor/AppBannerBG
-    /// blue fallback stays gone (FontColor is a fixed #66B1FF with
-    /// no dark variant, which made every card blue regardless of
-    /// the toggle). This banner is shared by grouped, all-apps and
-    /// updatable modes, so all three color the same way.
+    /// Tint while dynamic colors are on: the icon's average
+    /// color first, declared app/source tint only as fallback
+    /// while the icon loads or if it fails — the same priority
+    /// in every category and on the detail page, so one app is
+    /// one color everywhere. Nil when the setting is off
+    /// (native iOS card color, light/dark adaptive). The old
+    /// FontColor/AppBannerBG blue fallback stays gone
+    /// (FontColor is a fixed #66B1FF with no dark variant,
+    /// which made every card blue regardless of the toggle).
     private var primaryColor: Color? {
         guard dynamicColors else { return nil }
-        return app.tintColor ?? source.tintColor ?? iconColor
+        return iconColor ?? app.tintColor ?? source.tintColor
     }
 
     /// Card background color normalized away from the system
@@ -1463,12 +1482,12 @@ private struct LCSourceAppBanner: View {
                 .fill(backgroundColor)
         }
         .task(id: "\(app.iconURL?.absoluteString ?? "")-\(dynamicColors)") {
-            guard dynamicColors,
-                  app.tintColor == nil, source.tintColor == nil,
-                  let iconURL = app.iconURL else {
+            guard dynamicColors, let iconURL = app.iconURL else {
                 return
             }
-            iconColor = await LCSourceIconColor.color(for: iconURL)
+            if let loaded = await LCSourceIconColor.color(for: iconURL) {
+                iconColor = loaded
+            }
         }
     }
 }
