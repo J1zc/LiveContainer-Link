@@ -1,8 +1,16 @@
 name: Xcode - Build
 
-on: 
+on:
   push:
+    paths-ignore:
+      - 'README.md'
+      - 'screenshots/**'
+      - '.github/workflows/release-assets.yml'
   pull_request:
+    paths-ignore:
+      - 'README.md'
+      - 'screenshots/**'
+      - '.github/workflows/release-assets.yml'
   workflow_dispatch:
     inputs: 
       release__nightly:
