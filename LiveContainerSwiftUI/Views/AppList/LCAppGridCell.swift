@@ -154,114 +154,123 @@ struct LCAppGridCell: View {
 
     @ViewBuilder
     private var iconView: some View {
-        let image = IconImageView(icon: icon)
-            .frame(width: iconSize, height: iconSize)
-            .shadow(color: .black.opacity(onCustomBackground ? 0.25 : 0.12), radius: 3, x: 0, y: 2)
-
         if isEditing {
-            image
-        } else if #available(iOS 16.0, *) {
-            image.contextMenu {
-                contextMenuContent
-            } preview: {
-                // Only the icon itself grows on long press: no
-                // name, no card behind it. 1.25x matches the home
-                // screen's modest lift (60pt icon -> 75pt); 1.8x
-                // dwarfed the menu. The preview is exactly the
-                // grid icon view scaled up — IconImageView
-                // already clips to the icon corner shape, and
-                // adding an outer clipShape/contentShape/
-                // background shape on top made the system wrap
-                // it in its own rounder preview-platter mask, so
-                // the lifted icon looked circular instead of
-                // like the grid icon. No extra shape, stroke or
-                // shadow here: the platter follows the icon's
-                // own silhouette.
-                IconImageView(icon: icon)
-                    .frame(width: iconSize * 1.25, height: iconSize * 1.25)
-            }
+            IconImageView(icon: icon)
+                .frame(width: iconSize, height: iconSize)
+                .shadow(color: .black.opacity(onCustomBackground ? 0.25 : 0.12), radius: 3, x: 0, y: 2)
         } else {
-            image.contextMenu {
-                contextMenuContent
-            }
+            // UIKit context menu, not SwiftUI's: SwiftUI wraps
+            // the preview in its own platter mask and offers no
+            // way to shape it, so the lifted icon kept coming
+            // up rounder than the grid icon — near-circular —
+            // no matter what clip the preview view itself
+            // carried (bare icon, outer clipShape, background
+            // shape all tried). UIContextMenuInteraction lets
+            // the targeted preview's visiblePath be the icon's
+            // own rounded rect, so the platter follows the
+            // icon silhouette exactly at any scale.
+            LCIconContextMenuView(
+                icon: icon,
+                iconSize: iconSize,
+                shadowOpacity: onCustomBackground ? 0.25 : 0.12,
+                onTap: { launch() },
+                menuProvider: { makeContextMenu() }
+            )
+            .frame(width: iconSize, height: iconSize)
         }
     }
 
     // MARK: - Context menu (same actions as the old banner menu)
 
-    @ViewBuilder
-    private var contextMenuContent: some View {
+    private func makeContextMenu() -> UIMenu {
+        var children: [UIMenuElement] = []
+
         if model.uiContainers.count > 1 {
-            Section("Containers") {
-                ForEach(model.uiContainers, id: \.self) { container in
-                    Button {
-                        model.uiSelectedContainer = container
-                    } label: {
-                        if container == model.uiSelectedContainer {
-                            Label(container.name, systemImage: "checkmark")
-                        } else {
-                            Text(container.name)
-                        }
-                    }
+            let containerActions = model.uiContainers.map { container in
+                UIAction(
+                    title: container.name,
+                    state: container == model.uiSelectedContainer ? .on : .off
+                ) { _ in
+                    model.uiSelectedContainer = container
                 }
             }
+            children.append(UIMenu(
+                title: "Containers",
+                options: .displayInline,
+                children: containerActions
+            ))
         }
 
-        Section(model.appInfo.relativeBundlePath ?? "") {
-            if !model.uiIsShared, model.uiSelectedContainer != nil {
-                Button {
-                    openDataFolder()
-                } label: {
-                    Label("lc.appBanner.openDataFolder".loc, systemImage: "folder")
-                }
-            }
+        var actions: [UIMenuElement] = []
+        if !model.uiIsShared, model.uiSelectedContainer != nil {
+            actions.append(UIAction(
+                title: "lc.appBanner.openDataFolder".loc,
+                image: UIImage(systemName: "folder")
+            ) { _ in
+                openDataFolder()
+            })
+        }
 
-            if #available(iOS 16.0, *) {
-                let shouldLaunchInMultitaskMode = model.shouldLaunchInMultitaskMode
-                Button {
-                    Task { await runApp(multitask: !shouldLaunchInMultitaskMode) }
-                } label: {
-                    Label(
-                        shouldLaunchInMultitaskMode ? "lc.appBanner.run".loc : "lc.appBanner.multitask".loc,
-                        systemImage: shouldLaunchInMultitaskMode ? "play.fill" : "macwindow.badge.plus"
-                    )
-                }
-            }
+        if #available(iOS 16.0, *) {
+            let shouldLaunchInMultitaskMode = model.shouldLaunchInMultitaskMode
+            actions.append(UIAction(
+                title: shouldLaunchInMultitaskMode
+                    ? "lc.appBanner.run".loc
+                    : "lc.appBanner.multitask".loc,
+                image: UIImage(systemName: shouldLaunchInMultitaskMode ? "play.fill" : "macwindow.badge.plus")
+            ) { _ in
+                Task { await runApp(multitask: !shouldLaunchInMultitaskMode) }
+            })
+        }
 
-            Menu {
-                Button {
+        actions.append(UIMenu(
+            title: "lc.appBanner.addToHomeScreen".loc,
+            image: UIImage(systemName: "plus.app"),
+            children: [
+                UIAction(
+                    title: "lc.appBanner.copyLaunchUrl".loc,
+                    image: UIImage(systemName: "link")
+                ) { _ in
                     copyLaunchUrl()
-                } label: {
-                    Label("lc.appBanner.copyLaunchUrl".loc, systemImage: "link")
-                }
-                Button {
+                },
+                UIAction(
+                    title: "lc.appBanner.saveAppIcon".loc,
+                    image: UIImage(systemName: "square.and.arrow.down")
+                ) { _ in
                     Task { await saveIcon() }
-                } label: {
-                    Label("lc.appBanner.saveAppIcon".loc, systemImage: "square.and.arrow.down")
-                }
-                Button {
+                },
+                UIAction(
+                    title: "lc.appBanner.createAppClip".loc,
+                    image: UIImage(systemName: "appclip")
+                ) { _ in
                     Task { await createAppClip() }
-                } label: {
-                    Label("lc.appBanner.createAppClip".loc, systemImage: "appclip")
-                }
-            } label: {
-                Label("lc.appBanner.addToHomeScreen".loc, systemImage: "plus.app")
-            }
+                },
+            ]
+        ))
 
-            Button {
-                openSettings()
-            } label: {
-                Label("lc.tabView.settings".loc, systemImage: "gear")
-            }
+        actions.append(UIAction(
+            title: "lc.tabView.settings".loc,
+            image: UIImage(systemName: "gear")
+        ) { _ in
+            openSettings()
+        })
 
-            if !model.uiIsShared {
-                Button(role: .destructive) {
-                    onUninstallRequest(model)
-                } label: {
-                    Label("lc.appBanner.uninstall".loc, systemImage: "trash")
-                }
-            }
+        if !model.uiIsShared {
+            actions.append(UIAction(
+                title: "lc.appBanner.uninstall".loc,
+                image: UIImage(systemName: "trash"),
+                attributes: .destructive
+            ) { _ in
+                onUninstallRequest(model)
+            })
         }
+
+        children.append(UIMenu(
+            title: model.appInfo.relativeBundlePath ?? "",
+            options: .displayInline,
+            children: actions
+        ))
+        return UIMenu(children: children)
     }
 
     // MARK: - Actions (ported from LCAppBannerViewController)
@@ -372,5 +381,170 @@ struct LCAppSkeletonGridCell: View {
         }
         .frame(maxWidth: .infinity)
         .contentShape(Rectangle())
+    }
+}
+
+/// Grid icon with a UIKit context menu. The preview is the icon
+/// at 1.25x (60pt -> 75pt, the home screen's modest lift; 1.8x
+/// dwarfed the menu), and both the highlight and dismiss
+/// targeted previews carry a visiblePath matching the icon's
+/// own continuous rounded rect, so the system platter mask
+/// follows the icon silhouette instead of imposing its rounder
+/// default shape. Tap is handled here with a duration check so
+/// a long press that opens the menu does not also launch.
+private struct LCIconContextMenuView: UIViewRepresentable {
+    let icon: UIImage
+    let iconSize: CGFloat
+    let shadowOpacity: Double
+    let onTap: () -> Void
+    let menuProvider: () -> UIMenu
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
+
+    func makeUIView(context: Context) -> LCIconMenuUIView {
+        let view = LCIconMenuUIView()
+        view.coordinator = context.coordinator
+        view.onTap = onTap
+        view.addInteraction(UIContextMenuInteraction(delegate: context.coordinator))
+        update(view)
+        return view
+    }
+
+    func updateUIView(_ view: LCIconMenuUIView, context: Context) {
+        context.coordinator.parent = self
+        view.onTap = onTap
+        update(view)
+    }
+
+    private func update(_ view: LCIconMenuUIView) {
+        view.imageView.image = icon
+        view.iconSize = iconSize
+        view.layer.shadowOpacity = Float(shadowOpacity)
+        view.setNeedsLayout()
+    }
+
+    final class Coordinator: NSObject, UIContextMenuInteractionDelegate {
+        var parent: LCIconContextMenuView
+
+        init(parent: LCIconContextMenuView) {
+            self.parent = parent
+        }
+
+        func contextMenuInteraction(
+            _ interaction: UIContextMenuInteraction,
+            configurationForMenuAtLocation location: CGPoint
+        ) -> UIContextMenuConfiguration? {
+            let icon = parent.icon
+            let previewSize = parent.iconSize * 1.25
+            return UIContextMenuConfiguration(
+                identifier: nil,
+                previewProvider: {
+                    let imageView = UIImageView(image: icon)
+                    imageView.contentMode = .scaleAspectFit
+                    imageView.layer.cornerRadius = previewSize * IconImageView.cornerRadiusRatio
+                    imageView.layer.cornerCurve = .continuous
+                    imageView.clipsToBounds = true
+                    let viewController = UIViewController()
+                    viewController.view = imageView
+                    viewController.preferredContentSize = CGSize(
+                        width: previewSize,
+                        height: previewSize
+                    )
+                    return viewController
+                },
+                actionProvider: { [weak self] _ in
+                    self?.parent.menuProvider()
+                }
+            )
+        }
+
+        func contextMenuInteraction(
+            _ interaction: UIContextMenuInteraction,
+            previewForHighlightingMenuWithConfiguration configuration: UIContextMenuConfiguration
+        ) -> UITargetedPreview? {
+            targetedPreview(for: interaction)
+        }
+
+        func contextMenuInteraction(
+            _ interaction: UIContextMenuInteraction,
+            previewForDismissingMenuWithConfiguration configuration: UIContextMenuConfiguration
+        ) -> UITargetedPreview? {
+            targetedPreview(for: interaction)
+        }
+
+        private func targetedPreview(for interaction: UIContextMenuInteraction) -> UITargetedPreview? {
+            guard let view = interaction.view else {
+                return nil
+            }
+            let parameters = UIPreviewParameters()
+            parameters.backgroundColor = .clear
+            parameters.visiblePath = UIBezierPath(
+                roundedRect: view.bounds,
+                cornerRadius: view.bounds.width * IconImageView.cornerRadiusRatio
+            )
+            return UITargetedPreview(view: view, parameters: parameters)
+        }
+    }
+}
+
+private final class LCIconMenuUIView: UIView {
+    let imageView = UIImageView()
+    var iconSize: CGFloat = 60
+    var onTap: (() -> Void)?
+    // Keeps the delegate alive for the interaction's lifetime.
+    var coordinator: LCIconContextMenuView.Coordinator?
+
+    private var touchBeganAt: Date?
+    private var touchBeganLocation: CGPoint = .zero
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        imageView.contentMode = .scaleAspectFit
+        imageView.layer.cornerCurve = .continuous
+        imageView.clipsToBounds = true
+        addSubview(imageView)
+        layer.shadowColor = UIColor.black.cgColor
+        layer.shadowRadius = 3
+        layer.shadowOffset = CGSize(width: 0, height: 2)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        imageView.frame = bounds
+        imageView.layer.cornerRadius = bounds.width * IconImageView.cornerRadiusRatio
+        layer.shadowPath = UIBezierPath(
+            roundedRect: bounds,
+            cornerRadius: bounds.width * IconImageView.cornerRadiusRatio
+        ).cgPath
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesBegan(touches, with: event)
+        touchBeganAt = Date()
+        touchBeganLocation = touches.first?.location(in: self) ?? .zero
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesEnded(touches, with: event)
+        guard let beganAt = touchBeganAt,
+              Date().timeIntervalSince(beganAt) < 0.4,
+              let location = touches.first?.location(in: self),
+              hypot(location.x - touchBeganLocation.x, location.y - touchBeganLocation.y) < 10,
+              bounds.contains(location) else {
+            return
+        }
+        touchBeganAt = nil
+        onTap?()
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesCancelled(touches, with: event)
+        touchBeganAt = nil
     }
 }

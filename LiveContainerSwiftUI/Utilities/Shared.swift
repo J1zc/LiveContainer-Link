@@ -315,50 +315,55 @@ extension SharedModel {
     /// an uncomparable installed version shows "update" instead
     /// of hiding the button; a latest version with no numeric
     /// core (commit hash) shows "open" instead of a permanent
-    /// "update".
+    /// "update" — this already covers AltStore sources, not just
+    /// GitHub ones.
     ///
-    /// Some apps ship under two bundle identifiers: the source
-    /// declares one, the installed IPA carries the other (or an
-    /// old copy matches the declared identifier while the current
-    /// copy does not). Bundle-identifier matching alone then
-    /// never sees the up-to-date copy and the button shows
-    /// "update" forever, even right after installing that very
-    /// version. A second, name-based channel covers that: an
-    /// installed app whose display name is exactly the source
-    /// name (case/punctuation-insensitive) and whose version is
-    /// comparable and at or past the latest also counts as
-    /// installed, showing "open".
-    ///
-    /// The name channel only ever promotes to "open", never to
-    /// "update": a same-named but unrelated older app must not
-    /// be claimed as an outdated copy of this one (which would
-    /// also pin it in the updatable category), so with no
-    /// bundle-identifier match and no name match at/past the
-    /// latest version the button stays "install". The trade-off
-    /// is that a genuinely older copy under a different bundle
-    /// identifier shows "install" rather than "update" and does
-    /// not appear under updatable; installing still works. A
-    /// same-named unrelated app at a higher version can still be
-    /// mistaken for this one and show "open" — exact-name plus
-    /// version-at-or-past keeps that narrow, and tapping open
-    /// only launches that copy.
+    /// Sources do not always declare the bundle identifier the
+    /// IPA actually carries: one source lists two entries under
+    /// the same declared identifier, one of them a different
+    /// build of the app whose real identifier differs only in
+    /// the vendor prefix. Bundle-identifier matching then sees
+    /// only the older copy under the declared identifier and
+    /// shows "update" forever, even with the new build
+    /// installed. A narrow fallback covers that: an installed
+    /// app whose bundle identifier's last component matches the
+    /// declared one's and whose display name is a prefix of the
+    /// source name (or vice versa, "Kazumi" vs "Kazumi for
+    /// iOS") also counts, but only ever to show "open" — at or
+    /// past the latest version, or when the latest version is a
+    /// hash with no ordering. It never produces "update", so a
+    /// same-named older copy cannot pin the entry in the
+    /// updatable list; with no bundle-identifier match it shows
+    /// "install" instead. Exact-name matching was tried first
+    /// and did nothing here, because the source name carries a
+    /// suffix the installed display name does not.
     func sourceInstallState(bundleIdentifier: String, name: String, latestVersion: String?) -> LCSourceInstallState {
         let target = bundleIdentifier.lowercased()
         let installed = apps + hiddenApps + arm32EmuApps
         let matches = installed.filter {
             $0.bundleIdentifier.lowercased() == target
         }
+        let targetLastComponent = Self.normalizedAppName(
+            bundleIdentifier.components(separatedBy: ".").last ?? ""
+        )
         let targetName = Self.normalizedAppName(name)
-        let nameMatches = targetName.count >= 2 ? installed.filter {
-            $0.bundleIdentifier.lowercased() != target
-                && Self.normalizedAppName($0.displayName) == targetName
-        } : []
-        guard !matches.isEmpty || !nameMatches.isEmpty else {
+        let fallbackMatches = installed.filter { model in
+            guard model.bundleIdentifier.lowercased() != target,
+                  targetLastComponent.count >= 4,
+                  Self.normalizedAppName(
+                      model.bundleIdentifier.components(separatedBy: ".").last ?? ""
+                  ) == targetLastComponent else {
+                return false
+            }
+            let displayName = Self.normalizedAppName(model.displayName)
+            let shorter = min(displayName.count, targetName.count)
+            guard shorter >= 4 else { return false }
+            return displayName.hasPrefix(targetName) || targetName.hasPrefix(displayName)
+        }
+        guard !matches.isEmpty || !fallbackMatches.isEmpty else {
             return .install
         }
         guard let latestVersion, !latestVersion.isEmpty else {
-            // No version to verify a name match against; only a
-            // bundle-identifier match counts as installed here.
             return matches.isEmpty ? .install : .update
         }
         // Latest "version" is a commit hash or otherwise has no
@@ -366,15 +371,13 @@ extension SharedModel {
         // ordered against the installed copy, and showing
         // "update" would pin it in the updatable list forever.
         // Installed means open; not installed never reaches here.
-        // A name-only match is not enough here — without a
-        // comparable version there is no evidence the same-named
-        // copy is this build.
+        // The bundle-identifier match wins the launch when both
+        // copies exist, since that is the build this entry's
+        // download actually is.
         guard LCVersionCompare.hasComparableCore(latestVersion) else {
-            return matches.isEmpty ? .install : .open(matches[0])
+            return .open(matches.first ?? fallbackMatches[0])
         }
-        // Bundle-identifier matches first, so the copy the source
-        // actually declares is the one launched when both qualify.
-        for match in matches + nameMatches {
+        for match in matches + fallbackMatches {
             guard let result = LCVersionCompare.compare(match.version, latestVersion) else {
                 continue
             }
