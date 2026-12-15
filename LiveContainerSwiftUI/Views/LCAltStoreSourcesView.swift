@@ -1263,13 +1263,13 @@ private struct AltStoreSourceSectionView: View {
     let toggleExpanded: () -> Void
 
     /// Source introduction shown under the name (where RyukSign
-    /// shows the source URL): the declared description first,
-    /// then subtitle; GitHub repository sources carry the repo
+    /// shows the source URL): the declared subtitle first,
+    /// then description; GitHub repository sources carry the repo
     /// description in both. Never the address.
     private var introduction: String {
         let candidates = [
-            item.source?.description,
             item.source?.subtitle,
+            item.source?.description,
             item.source?.apps.first?.subtitle,
             item.source?.apps.first?.description
         ]
