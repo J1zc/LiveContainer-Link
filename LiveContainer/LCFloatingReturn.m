@@ -86,6 +86,40 @@ static NSInteger FRIntPref(NSString *key, NSInteger fallback, NSInteger lo, NSIn
 }
 @end
 
+/// Root view controller whose view IS the passthrough host view. Putting
+/// the host view under a plain UIViewController's full-screen view would
+/// swallow every touch outside the button: the host returns nil, but the
+/// root view's default hitTest then claims the touch for itself, leaving
+/// the guest app unresponsive.
+@interface LCFloatingReturnViewController : UIViewController
+@end
+
+@implementation LCFloatingReturnViewController
+- (void)loadView {
+    LCFloatingReturnHostView *host = [LCFloatingReturnHostView new];
+    host.backgroundColor = UIColor.clearColor;
+    self.view = host;
+}
+@end
+
+/// Overlay window that never becomes key and only claims touches that
+/// land on the button; everything else falls through to the guest app.
+@interface LCFloatingReturnWindow : UIWindow
+@end
+
+@implementation LCFloatingReturnWindow
+- (BOOL)canBecomeKeyWindow {
+    return NO;
+}
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    UIView *hit = [super hitTest:point withEvent:event];
+    // Only the button (a descendant of the root view) may claim touches;
+    // the window and root view themselves must not.
+    if (!hit || hit == self || hit == self.rootViewController.view) return nil;
+    return hit;
+}
+@end
+
 /// The button itself. Touch handling is manual so a plain tap (return) and
 /// a drag (reposition) share one path with press feedback.
 @interface LCFloatingReturnButtonView : UIView
@@ -225,28 +259,25 @@ static NSInteger FRIntPref(NSString *key, NSInteger fallback, NSInteger lo, NSIn
     if (!scene) return;
 
     if (!self.window || self.window.windowScene != scene) {
-        UIWindow *window = [[UIWindow alloc] initWithWindowScene:scene];
+        UIWindow *window = [[LCFloatingReturnWindow alloc] initWithWindowScene:scene];
         window.frame = scene.coordinateSpace.bounds;
         window.windowLevel = UIWindowLevelAlert - 1;
         window.backgroundColor = UIColor.clearColor;
-        // Never steal key status from the guest app.
-        window.rootViewController = [UIViewController new];
-        window.rootViewController.view.backgroundColor = UIColor.clearColor;
+        // Root view is the passthrough host view itself, so touches
+        // outside the button reach the guest app; the window also
+        // refuses key status (see LCFloatingReturnWindow).
+        window.rootViewController = [LCFloatingReturnViewController new];
         self.window = window;
         self.hostView = nil;
         self.button = nil;
     }
     if (!self.hostView) {
         LCFloatingReturnHostView *host =
-            [[LCFloatingReturnHostView alloc] initWithFrame:self.window.bounds];
-        host.autoresizingMask =
-            UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        host.backgroundColor = UIColor.clearColor;
+            (LCFloatingReturnHostView *)self.window.rootViewController.view;
         __weak typeof(self) weakSelf = self;
         host.onLayout = ^{
             if (!weakSelf.dragging) [weakSelf layoutButtonAnimated:NO];
         };
-        [self.window.rootViewController.view addSubview:host];
         self.hostView = host;
     }
     [self ensureButton];
