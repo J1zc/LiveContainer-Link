@@ -266,6 +266,10 @@ final class AltStoreSourcesViewModel: ObservableObject {
     }
     
     func removeSource(_ item: SourceItem) {
+        var iconURLs: [URL] = []
+        if let icon = item.source?.iconURL { iconURLs.append(icon) }
+        iconURLs.append(contentsOf: item.source?.apps.compactMap(\.iconURL) ?? [])
+        LCSourceIconCache.shared.removeImages(for: iconURLs)
         sources.removeAll { $0.id == item.id }
         if hiddenFromAllURLs.remove(item.url) != nil {
             persistHiddenFromAll()
@@ -1383,28 +1387,17 @@ private struct AltStoreSourceSectionView: View {
             .buttonStyle(.plain)
             if item.isLoading {
                 ProgressView()
-            } else {
-                Menu {
-                    Button("lc.sources.refresh".loc, systemImage: "arrow.clockwise", action: onRefresh)
-                    Button("lc.common.copy".loc, systemImage: "doc.on.doc") {
-                        UIPasteboard.general.string = item.url.absoluteString
-                    }
-                    Button(
-                        isHiddenFromAll ? "lc.sources.showInAll".loc : "lc.sources.hideFromAll".loc,
-                        systemImage: isHiddenFromAll ? "eye" : "eye.slash",
-                        action: onToggleHiddenFromAll
-                    )
-                    Button("lc.sources.removeSource".loc, systemImage: "trash", role: .destructive, action: onRemove)
-                } label: {
-                    Image(systemName: "ellipsis.circle")
-                        .imageScale(.large)
-                        .foregroundColor(.secondary)
-                }
             }
         }
         .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
         .listRowSeparator(.hidden)
         .listRowBackground(Color.clear)
+        .swipeActions(edge: .leading, allowsFullSwipe: true) {
+            Button(action: onRefresh) {
+                Label("lc.sources.refresh".loc, systemImage: "arrow.clockwise")
+            }
+            .tint(.blue)
+        }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             Button(role: .destructive, action: onRemove) {
                 Label("lc.common.remove".loc, systemImage: "trash")
@@ -1416,6 +1409,12 @@ private struct AltStoreSourceSectionView: View {
                 )
             }
             .tint(.orange)
+            Button {
+                UIPasteboard.general.string = item.url.absoluteString
+            } label: {
+                Label("lc.common.copy".loc, systemImage: "doc.on.doc")
+            }
+            .tint(.gray)
         }
     }
 
@@ -1631,26 +1630,39 @@ private struct LCSourceAppBanner: View {
 
 struct SourceIconView: View {
     let url: URL?
-    
+
+    @State private var image: UIImage?
+
+    init(url: URL?) {
+        self.url = url
+        // Seed from the memory tier so a recreated cell shows
+        // the icon immediately instead of flashing placeholder.
+        _image = State(initialValue: LCSourceIconCache.shared.cachedImage(for: url))
+    }
+
     var body: some View {
-        if let url {
-            AsyncImage(url: url) { phase in
-                switch phase {
-                case .empty:
-                    placeholder
-                case .success(let image):
-                    image.resizable().scaledToFill()
-                case .failure:
-                    placeholder
-                @unknown default:
-                    placeholder
-                }
+        Group {
+            if let image {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                placeholder
             }
-        } else {
-            placeholder
+        }
+        .task(id: url?.absoluteString ?? "") {
+            guard let url else {
+                image = nil
+                return
+            }
+            if let cached = LCSourceIconCache.shared.cachedImage(for: url) {
+                image = cached
+                return
+            }
+            image = await LCSourceIconCache.shared.image(for: url)
         }
     }
-    
+
     private var placeholder: some View {
         Image("DefaultIcon")
             .resizable()

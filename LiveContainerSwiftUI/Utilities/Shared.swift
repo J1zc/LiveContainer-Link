@@ -10,6 +10,7 @@ import UniformTypeIdentifiers
 import SafariServices
 import Security
 import Combine
+import CryptoKit
 
 struct LCPath {
     public static let docPath = {
@@ -837,6 +838,143 @@ extension UIImage {
     }
 }
 
+
+/// Two-tier cache for source/app icons (RyukSign gets this from
+/// Nuke's LazyImage; we had bare AsyncImage, which re-downloads
+/// on every cell rebuild — scrolling, category switches and
+/// re-entering the page all refetched). Memory tier is an
+/// NSCache bounded by count and cost; disk tier lives in
+/// Caches/SourceIcons keyed by the SHA-256 of the URL, pruned
+/// oldest-first past the cap. Concurrent loads of one URL
+/// share a single download. Icons are treated as immutable
+/// per URL (a changed icon at the same URL shows after the
+/// entry ages out of the disk cap or the source is removed).
+final class LCSourceIconCache: @unchecked Sendable {
+    static let shared = LCSourceIconCache()
+
+    private let memory = NSCache<NSString, UIImage>()
+    private let lock = NSLock()
+    private var inFlight: [String: Task<UIImage?, Never>] = [:]
+    private let diskCapBytes = 50 * 1024 * 1024
+    private let diskPruneTargetBytes = 40 * 1024 * 1024
+
+    private init() {
+        memory.countLimit = 300
+        memory.totalCostLimit = 50 * 1024 * 1024
+    }
+
+    private var diskDirectory: URL? {
+        guard let caches = FileManager.default.urls(
+            for: .cachesDirectory, in: .userDomainMask
+        ).first else { return nil }
+        let dir = caches.appendingPathComponent("SourceIcons", isDirectory: true)
+        try? FileManager.default.createDirectory(
+            at: dir, withIntermediateDirectories: true
+        )
+        return dir
+    }
+
+    private func diskFile(for url: URL) -> URL? {
+        let digest = SHA256.hash(data: Data(url.absoluteString.utf8))
+        let name = digest.map { String(format: "%02x", $0) }.joined()
+        return diskDirectory?.appendingPathComponent(name)
+    }
+
+    /// Synchronous memory-tier lookup, for seeding a recreated
+    /// cell without a placeholder flash.
+    func cachedImage(for url: URL?) -> UIImage? {
+        guard let url else { return nil }
+        return memory.object(forKey: url.absoluteString as NSString)
+    }
+
+    func image(for url: URL) async -> UIImage? {
+        let key = url.absoluteString
+        if let hit = memory.object(forKey: key as NSString) {
+            return hit
+        }
+        lock.lock()
+        if let existing = inFlight[key] {
+            lock.unlock()
+            return await existing.value
+        }
+        let task = Task<UIImage?, Never> { [weak self] in
+            guard let self else { return nil }
+            let image = await self.load(url)
+            self.lock.lock()
+            self.inFlight[key] = nil
+            self.lock.unlock()
+            return image
+        }
+        inFlight[key] = task
+        lock.unlock()
+        return await task.value
+    }
+
+    private func load(_ url: URL) async -> UIImage? {
+        let key = url.absoluteString as NSString
+        if let file = diskFile(for: url),
+           let data = try? Data(contentsOf: file),
+           let image = UIImage(data: data) {
+            store(image, forKey: key)
+            // Touch so frequently shown icons survive pruning.
+            try? FileManager.default.setAttributes(
+                [.modificationDate: Date()], ofItemAtPath: file.path
+            )
+            return image
+        }
+        guard let (data, _) = try? await URLSession.shared.data(from: url),
+              let image = UIImage(data: data) else {
+            return nil
+        }
+        store(image, forKey: key)
+        if let file = diskFile(for: url) {
+            try? data.write(to: file, options: .atomic)
+            pruneDiskIfNeeded()
+        }
+        return image
+    }
+
+    private func store(_ image: UIImage, forKey key: NSString) {
+        let pixels = image.size.width * image.scale
+            * image.size.height * image.scale
+        memory.setObject(image, forKey: key, cost: Int(pixels) * 4)
+    }
+
+    private func pruneDiskIfNeeded() {
+        guard let dir = diskDirectory,
+              let files = try? FileManager.default.contentsOfDirectory(
+                at: dir,
+                includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey]
+              ) else { return }
+        var entries: [(url: URL, size: Int, date: Date)] = []
+        var total = 0
+        for file in files {
+            let values = try? file.resourceValues(
+                forKeys: [.fileSizeKey, .contentModificationDateKey]
+            )
+            let size = values?.fileSize ?? 0
+            total += size
+            entries.append((file, size, values?.contentModificationDate ?? .distantPast))
+        }
+        guard total > diskCapBytes else { return }
+        for entry in entries.sorted(by: { $0.date < $1.date }) {
+            if total <= diskPruneTargetBytes { break }
+            try? FileManager.default.removeItem(at: entry.url)
+            total -= entry.size
+        }
+    }
+
+    /// Drop cached icons for the given URLs (source removed).
+    func removeImages(for urls: [URL]) {
+        for url in urls {
+            memory.removeObject(forKey: url.absoluteString as NSString)
+            if let file = diskFile(for: url) {
+                try? FileManager.default.removeItem(at: file)
+            }
+        }
+    }
+}
+
 /// Icon-derived tint for source app cards, the fallback when
 /// neither the app nor its source declares a tintColor
 /// (GitHub repository sources declare none, which is why the
@@ -871,8 +1009,7 @@ enum LCSourceIconColor {
         if let cached = cache.object(forKey: cacheKey(for: url)) {
             return Color(uiColor: cached)
         }
-        guard let (data, _) = try? await URLSession.shared.data(from: url),
-              let image = UIImage(data: data),
+        guard let image = await LCSourceIconCache.shared.image(for: url),
               let color = image.lcDominantIconColor() else {
             return nil
         }
