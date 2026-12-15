@@ -316,26 +316,65 @@ extension SharedModel {
     /// of hiding the button; a latest version with no numeric
     /// core (commit hash) shows "open" instead of a permanent
     /// "update".
-    func sourceInstallState(bundleIdentifier: String, latestVersion: String?) -> LCSourceInstallState {
+    ///
+    /// Some apps ship under two bundle identifiers: the source
+    /// declares one, the installed IPA carries the other (or an
+    /// old copy matches the declared identifier while the current
+    /// copy does not). Bundle-identifier matching alone then
+    /// never sees the up-to-date copy and the button shows
+    /// "update" forever, even right after installing that very
+    /// version. A second, name-based channel covers that: an
+    /// installed app whose display name is exactly the source
+    /// name (case/punctuation-insensitive) and whose version is
+    /// comparable and at or past the latest also counts as
+    /// installed, showing "open".
+    ///
+    /// The name channel only ever promotes to "open", never to
+    /// "update": a same-named but unrelated older app must not
+    /// be claimed as an outdated copy of this one (which would
+    /// also pin it in the updatable category), so with no
+    /// bundle-identifier match and no name match at/past the
+    /// latest version the button stays "install". The trade-off
+    /// is that a genuinely older copy under a different bundle
+    /// identifier shows "install" rather than "update" and does
+    /// not appear under updatable; installing still works. A
+    /// same-named unrelated app at a higher version can still be
+    /// mistaken for this one and show "open" — exact-name plus
+    /// version-at-or-past keeps that narrow, and tapping open
+    /// only launches that copy.
+    func sourceInstallState(bundleIdentifier: String, name: String, latestVersion: String?) -> LCSourceInstallState {
         let target = bundleIdentifier.lowercased()
-        let matches = (apps + hiddenApps + arm32EmuApps).filter {
+        let installed = apps + hiddenApps + arm32EmuApps
+        let matches = installed.filter {
             $0.bundleIdentifier.lowercased() == target
         }
-        guard !matches.isEmpty else {
+        let targetName = Self.normalizedAppName(name)
+        let nameMatches = targetName.count >= 2 ? installed.filter {
+            $0.bundleIdentifier.lowercased() != target
+                && Self.normalizedAppName($0.displayName) == targetName
+        } : []
+        guard !matches.isEmpty || !nameMatches.isEmpty else {
             return .install
         }
         guard let latestVersion, !latestVersion.isEmpty else {
-            return .update
+            // No version to verify a name match against; only a
+            // bundle-identifier match counts as installed here.
+            return matches.isEmpty ? .install : .update
         }
         // Latest "version" is a commit hash or otherwise has no
         // numeric core (unreleased workflow build): it cannot be
         // ordered against the installed copy, and showing
         // "update" would pin it in the updatable list forever.
         // Installed means open; not installed never reaches here.
+        // A name-only match is not enough here — without a
+        // comparable version there is no evidence the same-named
+        // copy is this build.
         guard LCVersionCompare.hasComparableCore(latestVersion) else {
-            return .open(matches[0])
+            return matches.isEmpty ? .install : .open(matches[0])
         }
-        for match in matches {
+        // Bundle-identifier matches first, so the copy the source
+        // actually declares is the one launched when both qualify.
+        for match in matches + nameMatches {
             guard let result = LCVersionCompare.compare(match.version, latestVersion) else {
                 continue
             }
@@ -343,7 +382,7 @@ extension SharedModel {
                 return .open(match)
             }
         }
-        return .update
+        return matches.isEmpty ? .install : .update
     }
 
     /// Install-button state for a GitHub repository app, whose real

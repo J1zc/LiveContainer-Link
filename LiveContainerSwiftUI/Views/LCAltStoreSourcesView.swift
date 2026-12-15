@@ -999,6 +999,7 @@ struct LCSourcesView: View {
         }
         return sharedModel.sourceInstallState(
             bundleIdentifier: app.bundleIdentifier,
+            name: app.name,
             latestVersion: app.latestVersion?.version
         )
     }
