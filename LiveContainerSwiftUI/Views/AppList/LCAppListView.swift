@@ -98,8 +98,8 @@ private struct LCPendingInstallCell: View {
             ZStack {
                 SourceIconView(url: pending.iconURL)
                     .frame(width: iconSize, height: iconSize)
-                    .clipShape(RoundedRectangle(cornerRadius: iconSize * 0.2667, style: .continuous))
-                RoundedRectangle(cornerRadius: iconSize * 0.2667, style: .continuous)
+                    .clipShape(RoundedRectangle(cornerRadius: iconSize * IconImageView.cornerRadiusRatio, style: .continuous))
+                RoundedRectangle(cornerRadius: iconSize * IconImageView.cornerRadiusRatio, style: .continuous)
                     .fill(Color.black.opacity(0.38))
                     .frame(width: iconSize, height: iconSize)
                 if let ringProgress {
@@ -445,13 +445,13 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     /// mode like any other blank area.
     private func emptySlotCell(editing: Bool) -> some View {
         VStack(spacing: 6) {
-            RoundedRectangle(cornerRadius: gridIconSize * 0.2667)
+            RoundedRectangle(cornerRadius: gridIconSize * IconImageView.cornerRadiusRatio, style: .continuous)
                 .strokeBorder(
                     Color.secondary.opacity(editing ? 0.35 : 0),
                     style: StrokeStyle(lineWidth: 1, dash: [4, 3])
                 )
                 .background(
-                    RoundedRectangle(cornerRadius: gridIconSize * 0.2667)
+                    RoundedRectangle(cornerRadius: gridIconSize * IconImageView.cornerRadiusRatio, style: .continuous)
                         .fill(Color.secondary.opacity(editing ? 0.08 : 0))
                 )
                 .frame(width: gridIconSize, height: gridIconSize)
@@ -538,7 +538,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         // not the whole cell incl. the name; fades in/out as the
         // target slot changes.
         .overlay(alignment: .top) {
-            RoundedRectangle(cornerRadius: gridIconSize * 0.2667, style: .continuous)
+            RoundedRectangle(cornerRadius: gridIconSize * IconImageView.cornerRadiusRatio, style: .continuous)
                 .fill(Color.accentColor.opacity(isDragTarget ? 0.18 : 0))
                 .frame(width: gridIconSize, height: gridIconSize)
                 .allowsHitTesting(false)

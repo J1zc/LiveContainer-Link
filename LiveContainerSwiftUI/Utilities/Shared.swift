@@ -173,6 +173,29 @@ enum LCVersionCompare {
         return nil
     }
 
+    /// Whether a version string carries a numeric core that can be
+    /// ordered against an installed version. Workflow/nightly
+    /// builds that have not been released yet often publish the
+    /// commit hash as the version ("ce950e1139759b5ce1d0435b311
+    /// ab2cc4db2bb64", or a short hash); a hash has no ordering, so
+    /// treating it as "uncomparable, show update" made those apps
+    /// sit in the updatable list forever even when the installed
+    /// copy came from that very build. Callers use this to show
+    /// "open" for an installed app instead. A hash that happens
+    /// to start with digits would otherwise parse its leading
+    /// digits as a core, so long hex strings are rejected up
+    /// front. Normal suffixed versions ("2.0-beta") still have a
+    /// core and keep the existing compare behavior.
+    static func hasComparableCore(_ version: String) -> Bool {
+        let text = version.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.count >= 7, text.count <= 64,
+           text.allSatisfy({ $0.isHexDigit }),
+           text.contains(where: { $0.isLetter }) {
+            return false
+        }
+        return parse(version) != nil
+    }
+
     private static func parse(_ version: String) -> (core: [Int], suffix: String)? {
         var text = version.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if text.hasPrefix("v"), text.dropFirst().first?.isNumber == true {
@@ -210,7 +233,9 @@ extension SharedModel {
     /// identifier, case-insensitively; with several copies the
     /// newest installed version wins. No source version info or
     /// an uncomparable installed version shows "update" instead
-    /// of hiding the button.
+    /// of hiding the button; a latest version with no numeric
+    /// core (commit hash) shows "open" instead of a permanent
+    /// "update".
     func sourceInstallState(bundleIdentifier: String, latestVersion: String?) -> LCSourceInstallState {
         let target = bundleIdentifier.lowercased()
         let matches = (apps + hiddenApps + arm32EmuApps).filter {
@@ -221,6 +246,14 @@ extension SharedModel {
         }
         guard let latestVersion, !latestVersion.isEmpty else {
             return .update
+        }
+        // Latest "version" is a commit hash or otherwise has no
+        // numeric core (unreleased workflow build): it cannot be
+        // ordered against the installed copy, and showing
+        // "update" would pin it in the updatable list forever.
+        // Installed means open; not installed never reaches here.
+        guard LCVersionCompare.hasComparableCore(latestVersion) else {
+            return .open(matches[0])
         }
         for match in matches {
             guard let result = LCVersionCompare.compare(match.version, latestVersion) else {
@@ -241,7 +274,8 @@ extension SharedModel {
     /// punctuation removed, and one being a prefix of the other
     /// also counts ("Kazumi-Swift" vs the installed "Kazumi").
     /// A name match with an older or uncomparable version shows
-    /// "update", at or past the release tag shows "open", and no
+    /// "update", at or past the release tag (or a hash version
+    /// with no numeric core) shows "open", and no
     /// match shows "install" — so the updatable category only
     /// lists GitHub apps that were recognized as installed. The
     /// trade-off is that a same-named unrelated app can be mistaken
@@ -270,6 +304,14 @@ extension SharedModel {
         }
         guard let latestVersion, !latestVersion.isEmpty else {
             return .update
+        }
+        // Latest "version" is a commit hash or otherwise has no
+        // numeric core (unreleased workflow build): it cannot be
+        // ordered against the installed copy, and showing
+        // "update" would pin it in the updatable list forever.
+        // Installed means open; not installed never reaches here.
+        guard LCVersionCompare.hasComparableCore(latestVersion) else {
+            return .open(matches[0])
         }
         for match in matches {
             guard let result = LCVersionCompare.compare(match.version, latestVersion) else {
@@ -522,6 +564,63 @@ extension Color {
         green = min(Double(green) + brightnessOffset, 1.0)
         blue = min(Double(blue) + brightnessOffset, 1.0)
         return Color(red: red, green: green, blue: blue)
+    }
+}
+
+/// Icon-derived tint for source app cards whose app/source
+/// declares no tintColor. Dynamic colors used to read only the
+/// declared tint, so sources without one (most GitHub repository
+/// sources, which dominate the flat "all apps" / "updatable"
+/// lists) always rendered native-colored while grouped sources
+/// with a declared tint were colored. Falling back to the icon's
+/// average color makes every display mode behave the same; the
+/// card still runs it through normalizedCardColor. Results are
+/// cached per icon URL for the process lifetime.
+enum LCSourceIconColor {
+    private static let cache = NSCache<NSURL, UIColor>()
+
+    static func color(for url: URL) async -> Color? {
+        if let cached = cache.object(forKey: url as NSURL) {
+            return Color(uiColor: cached)
+        }
+        guard let (data, _) = try? await URLSession.shared.data(from: url),
+              let image = UIImage(data: data),
+              let color = averageColor(of: image) else {
+            return nil
+        }
+        cache.setObject(color, forKey: url as NSURL)
+        return Color(uiColor: color)
+    }
+
+    /// 1x1 average, un-premultiplied so transparent icon corners
+    /// do not drag the color toward black.
+    private static func averageColor(of image: UIImage) -> UIColor? {
+        guard let cgImage = image.cgImage else {
+            return nil
+        }
+        var pixelData = [UInt8](repeating: 0, count: 4)
+        guard let context = CGContext(
+            data: &pixelData,
+            width: 1,
+            height: 1,
+            bitsPerComponent: 8,
+            bytesPerRow: 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return nil
+        }
+        context.draw(cgImage, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        let alpha = CGFloat(pixelData[3]) / 255
+        guard alpha > 0.01 else {
+            return nil
+        }
+        return UIColor(
+            red: min(CGFloat(pixelData[0]) / 255 / alpha, 1),
+            green: min(CGFloat(pixelData[1]) / 255 / alpha, 1),
+            blue: min(CGFloat(pixelData[2]) / 255 / alpha, 1),
+            alpha: 1
+        )
     }
 }
 

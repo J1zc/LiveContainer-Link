@@ -531,7 +531,7 @@ struct LCSettingsView: View {
                     } label: {
                         Text("lc.settings.githubToken.clear".loc)
                     }
-                }
+                } else {
                 HStack {
                     SecureField("lc.settings.githubToken".loc, text: $githubTokenInput)
                         .autocapitalization(.none)
@@ -544,6 +544,7 @@ struct LCSettingsView: View {
                         Text("lc.settings.githubToken.save".loc)
                     }
                     .disabled(githubTokenInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
                 }
             } header: {
                 Text("GitHub")

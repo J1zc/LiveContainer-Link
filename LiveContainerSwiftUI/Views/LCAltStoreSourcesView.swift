@@ -1332,16 +1332,21 @@ private struct LCSourceAppBanner: View {
     
     @AppStorage("dynamicColors", store: LCUtils.appGroupUserDefault) private var dynamicColors = true
     @Environment(\.colorScheme) var colorScheme
-    
-    /// Source-provided tint, only while dynamic colors are on. Nil
-    /// when the setting is off or neither the app nor the source
-    /// declares a tint: the card then uses native iOS colors instead
-    /// of the old FontColor/AppBannerBG blue fallback (FontColor is
-    /// a fixed #66B1FF with no dark variant, which made every card
-    /// and install capsule blue regardless of the toggle).
+    /// Icon-derived tint, loaded when neither the app nor the
+    /// source declares one (see LCSourceIconColor).
+    @State private var iconColor: Color?
+
+    /// Tint while dynamic colors are on: declared app/source tint
+    /// first, then the icon's average color. Nil when the setting
+    /// is off (native iOS card color, light/dark adaptive) or the
+    /// icon color has not loaded yet. The old FontColor/AppBannerBG
+    /// blue fallback stays gone (FontColor is a fixed #66B1FF with
+    /// no dark variant, which made every card blue regardless of
+    /// the toggle). This banner is shared by grouped, all-apps and
+    /// updatable modes, so all three color the same way.
     private var primaryColor: Color? {
         guard dynamicColors else { return nil }
-        return app.tintColor ?? source.tintColor
+        return app.tintColor ?? source.tintColor ?? iconColor
     }
 
     /// Card background color normalized away from the system
@@ -1456,6 +1461,14 @@ private struct LCSourceAppBanner: View {
         .background {
             RoundedRectangle(cornerSize: CGSize(width: 22, height: 22))
                 .fill(backgroundColor)
+        }
+        .task(id: "\(app.iconURL?.absoluteString ?? "")-\(dynamicColors)") {
+            guard dynamicColors,
+                  app.tintColor == nil, source.tintColor == nil,
+                  let iconURL = app.iconURL else {
+                return
+            }
+            iconColor = await LCSourceIconColor.color(for: iconURL)
         }
     }
 }

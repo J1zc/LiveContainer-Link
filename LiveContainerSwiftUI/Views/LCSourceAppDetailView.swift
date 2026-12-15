@@ -34,12 +34,18 @@ struct LCSourceAppDetailView: View {
     @State private var selectedScreenshotIndex = 0
     @State private var isScreenshotPreviewPresented = false
 
-    /// Source-provided tint, only while dynamic colors are on. Nil
-    /// when off or undeclared: buttons then use native iOS colors
-    /// instead of the old fixed-blue FontColor fallback.
+    /// Icon-derived tint, loaded when neither the app nor the
+    /// source declares one (see LCSourceIconColor), matching the
+    /// list card in every display mode.
+    @State private var iconColor: Color?
+
+    /// Tint only while dynamic colors are on: declared app/source
+    /// tint first, then the icon's average color. Nil when off:
+    /// buttons then use native iOS colors instead of the old
+    /// fixed-blue FontColor fallback.
     private var primaryColor: Color? {
         guard dynamicColors else { return nil }
-        return app.tintColor ?? source.tintColor
+        return app.tintColor ?? source.tintColor ?? iconColor
     }
 
     private var latestVersion: AltStoreSourceAppVersion? {
@@ -102,6 +108,14 @@ struct LCSourceAppDetailView: View {
             .padding()
         }
         .softTopScrollEdge()
+        .task(id: "\(app.iconURL?.absoluteString ?? "")-\(dynamicColors)") {
+            guard dynamicColors,
+                  app.tintColor == nil, source.tintColor == nil,
+                  let iconURL = app.iconURL else {
+                return
+            }
+            iconColor = await LCSourceIconColor.color(for: iconURL)
+        }
         .navigationTitle(app.name)
         .navigationBarTitleDisplayMode(.inline)
         .fullScreenCover(isPresented: $isScreenshotPreviewPresented) {

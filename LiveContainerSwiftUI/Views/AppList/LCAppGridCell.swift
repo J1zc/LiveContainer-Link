@@ -170,7 +170,7 @@ struct LCAppGridCell: View {
                 // home screen's modest lift (60pt icon -> 75pt);
                 // 1.8x dwarfed the menu.
                 let previewSize = iconSize * 1.25
-                let cornerRadius = previewSize * 0.2667
+                let cornerRadius = previewSize * IconImageView.cornerRadiusRatio
                 let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                 let isDark = colorScheme == .dark
                 // In dark mode the clear background shape makes the
@@ -391,7 +391,7 @@ struct LCAppSkeletonGridCell: View {
 
     var body: some View {
         VStack(spacing: 6) {
-            RoundedRectangle(cornerRadius: iconSize * 0.2667)
+            RoundedRectangle(cornerRadius: iconSize * IconImageView.cornerRadiusRatio, style: .continuous)
                 .fill(Color.gray.opacity(0.3))
                 .frame(width: iconSize, height: iconSize)
             RoundedRectangle(cornerRadius: 4)

@@ -247,6 +247,16 @@ private class SizedHostingController<Content: View>: UIHostingController<Content
 }
 
 struct IconImageView: View {
+    /// App-icon corner radius as a fraction of the icon size,
+    /// matching the system home screen squircle (~13.4pt on a
+    /// 60pt icon). The old 0.2667 was visibly rounder than the
+    /// baked-in corners of system-style icons, most obvious in
+    /// the long-press preview next to normal grid icons. Every
+    /// icon-shaped clip (grid, preview, placeholder, drag wash)
+    /// derives from this one value so they stay identical at
+    /// any scale.
+    static let cornerRadiusRatio: CGFloat = 0.2237
+
     var icon: UIImage
     
     var body: some View {
@@ -254,7 +264,7 @@ struct IconImageView: View {
             Image(uiImage: icon)
                 .resizable()
                 .aspectRatio(contentMode: .fit)
-                .clipShape(RoundedRectangle(cornerRadius: g.size.width*0.2667, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: g.size.width * Self.cornerRadiusRatio, style: .continuous))
         }
     }
 }
