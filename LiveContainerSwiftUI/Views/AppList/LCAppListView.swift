@@ -955,12 +955,6 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                         }
                     }
                 }
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("lc.appList.openLink".loc, systemImage: "link", action: {
-                        Task { await onOpenWebViewTapped() }
-                    })
-                }
-                
                 ToolbarItem(placement: .topBarTrailing) {
                     if isRearranging {
                         Button("lc.common.done".loc) {
