@@ -20,3 +20,4 @@ workflows:
           sh .github/build_github.sh
     artifacts:
       - LiveContainer.ipa
+      - LiveContainer+SideStore.ipa
