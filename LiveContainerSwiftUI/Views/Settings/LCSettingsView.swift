@@ -104,6 +104,17 @@ struct LCSettingsView: View {
     var body: some View {
         NavigationView {
             Form {
+                Section {
+                    Button {
+                        LCUtils.openSideStore()
+                    } label: {
+                        Label("续签 / 登录 ID", systemImage: "arrow.triangle.2.circlepath")
+                    }
+                } header: {
+                    Text("续签")
+                } footer: {
+                    Text("在内置续签里登录自己的 ID，开启回环后点全部刷新。")
+                }
                 // MARK: - Appearance (common toggles stay on the top level)
                 Section{
                     Toggle(isOn: $dynamicColors) {
